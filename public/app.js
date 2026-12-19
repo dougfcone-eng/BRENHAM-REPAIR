@@ -1,0 +1,928 @@
+'use strict';
+/* Brenham Repair: live app (pilot). Plain JavaScript, no build step. */
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = n => '$' + Number(n || 0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+const fmtPhone = p => (p && p.length === 10 ? `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}` : p || '');
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const fmtDate = d => (d ? new Date(String(d).length === 10 ? d + 'T12:00:00' : d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '');
+const fmtWhen = d => (d ? new Date(d).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+const daysSince = d => Math.floor((Date.now() - new Date(d).getTime()) / 864e5);
+
+const STAT = {
+  checked_in: ['Checked in', 'c-b'], diagnosing: ['Diagnosing', 'c-p'], waiting_parts: ['Waiting on parts', 'c-o'],
+  in_repair: ['In repair', 'c-y'], ready: ['Ready for pickup', 'c-g'], picked_up: ['Picked up', 'c-n'], cancelled: ['Cancelled', 'c-n']
+};
+const BOARD = ['checked_in', 'diagnosing', 'waiting_parts', 'in_repair', 'ready'];
+const CLAIM = { draft: ['To submit', 'c-o'], submitted: ['Waiting on manufacturer', 'c-p'], paid: ['Paid', 'c-g'], denied: ['Denied', 'c-r'] };
+const AG = {
+  valid: ['Ag/Timber OK', 'c-g'], soon: ['Ag/Timber expires soon', 'c-y'], expired: ['Ag/Timber EXPIRED', 'c-r'],
+  nodate: ['Ag/Timber: no expiration date', 'c-o']
+};
+const CONTACT = { text: ['Text', 'c-b'], email: ['Email', 'c-p'], both: ['Text and email', 'c-g'], call: ['Call only', 'c-o'] };
+const ROLE = { owner: 'Owner', manager: 'Manager', counter: 'Counter', tech: 'Technician' };
+const COLORS = { 'c-b': 'Blue', 'c-p': 'Purple', 'c-o': 'Orange', 'c-y': 'Gold', 'c-g': 'Green', 'c-r': 'Red', 'c-n': 'Gray' };
+const BRANDS = ['Toro', 'Scag', 'Exmark', 'EGO', 'ECHO', 'STIHL'];
+
+const pill = (m, extra = '') => (m ? `<span class="pill ${m[1]}">${esc(m[0])}${extra}</span>` : '');
+const isMgr = () => app.me && (app.me.role === 'manager' || app.me.role === 'owner');
+const isCounter = () => app.me && app.me.role !== 'tech';
+
+const app = { me: null, settings: {}, staff: [], login: { id: null, pin: '' }, cache: {}, seq: 0 };
+// Thrown when an answer arrives after the person already moved to another screen
+const STALE = new Error('stale');
+
+// ---------- Talking to the server ----------
+
+async function api(method, url, body) {
+  const opt = { method, headers: { 'X-Requested-With': 'brenham' }, credentials: 'same-origin' };
+  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const seq = app.seq;
+  let res;
+  try { res = await fetch('/api' + url, opt); } catch {
+    throw new Error(navigator.onLine ? 'Could not reach the server. Try again.' : 'No internet connection right now.');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !url.startsWith('/login') && !url.startsWith('/setup') && !url.startsWith('/my-pin')) {
+    app.me = null; showLogin(); throw new Error(data.error || 'Please sign in.');
+  }
+  if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+  if (method === 'GET' && seq !== app.seq) throw STALE;
+  return data;
+}
+const GET = u => api('GET', u), POST = (u, b) => api('POST', u, b || {}), PATCH = (u, b) => api('PATCH', u, b), PUT = (u, b) => api('PUT', u, b);
+
+let toastT;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 3500);
+}
+const oops = e => { if (e !== STALE) toast(e.message || String(e)); };
+
+function formData(form) {
+  const o = {};
+  for (const el of form.elements) {
+    if (!el.name || el.disabled || el.tagName === 'BUTTON') continue;
+    if (el.type === 'checkbox') o[el.name] = el.checked;
+    else if (el.type === 'radio') { if (el.checked) o[el.name] = el.value; }
+    else if (el.type !== 'file') o[el.name] = el.value;
+  }
+  return o;
+}
+
+// ---------- Sign in ----------
+
+async function boot() {
+  try {
+    const st = await GET('/setup-status');
+    if (st.needsSetup) return showSetup(st);
+    app.me = await GET('/me');
+    if (!app.me) return showLogin();
+    await afterLogin();
+  } catch (e) {
+    $('#app').innerHTML = `<div class="login"><h1>Can't reach the shop system</h1><p>${esc(e.message)}</p><button class="pri" data-act="reload">Try again</button></div>`;
+  }
+}
+
+function logoBlock() { return '<img class="logo" src="/img/logo.jpg" alt="Brenham Repair Center">'; }
+
+function showSetup(st) {
+  $('#app').innerHTML = `<div class="login">${logoBlock()}
+    <h1>Welcome. Let's set up the owner account.</h1>
+    <p>This happens once. After this, the owner adds everyone else in Settings.</p>
+    <form class="form" data-form="setup" style="margin:20px auto;text-align:left">
+      <fieldset>
+        ${st.setupCodeRequired ? `<label>Setup code<input name="code" required autocomplete="off" autocapitalize="off"></label>
+        <p class="hint">In Render: open <b>brenham-repair</b>, then <b>Environment</b>, and copy <b>SETUP_CODE</b>.</p>` : ''}
+        <div class="row" style="margin-top:12px">
+          <label>Your name<input name="name" required maxlength="60" autocomplete="name"></label>
+          <label>Pick a PIN (4 to 6 numbers)<input name="pin" required inputmode="numeric" pattern="[0-9]{4,6}" type="password" autocomplete="new-password"></label>
+        </div>
+        <p class="err" id="err"></p>
+        <button class="pri">Create owner account</button>
+      </fieldset>
+    </form></div>`;
+}
+
+async function showLogin() {
+  stopIdle();
+  app.login = { id: null, pin: '' };
+  try { app.staffList = await GET('/staff-list'); } catch (e) { app.staffList = []; }
+  renderLogin();
+}
+
+function renderLogin(err = '') {
+  const L = app.login;
+  const s = app.staffList.find(x => x.id === L.id);
+  if (!s) {
+    $('#app').innerHTML = `<div class="login">${logoBlock()}<h1>Who's working?</h1><p>Tap your name.</p>
+      <div class="names">${app.staffList.map(x => `<button class="${esc(x.color)}" data-act="pickname" data-id="${x.id}">${esc(x.name)}</button>`).join('')}</div></div>`;
+    return;
+  }
+  $('#app').innerHTML = `<div class="login">${logoBlock()}<h1>Hi ${esc(s.name)}</h1><p>Type your PIN.</p>
+    <div class="pinbox" aria-label="${L.pin.length} numbers typed">${[0, 1, 2, 3, 4, 5].slice(0, Math.max(4, L.pin.length)).map(i => `<i class="${i < L.pin.length ? 'on' : ''}"></i>`).join('')}</div>
+    <p class="err" role="alert">${esc(err)}</p>
+    <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-act="pin" data-n="${n}">${n}</button>`).join('')}
+      <button data-act="pinback" aria-label="Erase">⌫</button><button data-act="pin" data-n="0">0</button><button class="pri" data-act="pingo">Go</button></div>
+    <button data-act="pickname" data-id="">Not ${esc(s.name)}? Pick another name</button></div>`;
+}
+
+async function doLogin() {
+  const L = app.login;
+  if (L.pin.length < 4) return renderLogin('PIN is at least 4 numbers.');
+  try {
+    app.me = await POST('/login', { staff_id: L.id, pin: L.pin });
+    await afterLogin();
+  } catch (e) { L.pin = ''; renderLogin(e.message); }
+}
+
+async function afterLogin() {
+  [app.settings, app.staff] = await Promise.all([GET('/settings'), isMgr() ? GET('/staff') : GET('/staff-list')]);
+  startIdle();
+  route();
+}
+
+async function lock() {
+  try { await POST('/logout'); } catch { /* signing out anyway */ }
+  app.me = null; location.hash = '#/'; showLogin();
+}
+
+// Sign out after a while with no taps (shared iPads)
+let idleT, lastTouch = Date.now();
+function startIdle() {
+  stopIdle();
+  const mins = Number(app.settings.idle_lock_minutes) || 0;
+  if (!mins) return;
+  idleT = setInterval(() => { if (app.me && Date.now() - lastTouch > mins * 60000) { lock(); toast('Signed out after no use. Tap your name to sign back in.'); } }, 20000);
+}
+function stopIdle() { clearInterval(idleT); }
+['pointerdown', 'keydown'].forEach(ev => document.addEventListener(ev, () => { lastTouch = Date.now(); }, { passive: true }));
+
+// ---------- Page frame ----------
+
+const NAV = [['#/', 'Home'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in'], ['#/customers', 'Customers'], ['#/warranty', 'Warranty'], ['#/settings', 'Settings']];
+
+function frame(active, body) {
+  $('#app').innerHTML = `<header><div class="wrap">
+    <div class="top"><a href="#/">${logoBlock()}</a><div><h1>Shop system</h1><p>${esc(app.settings.shop?.address || '')}</p></div>
+      <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span><button data-act="lock">Lock / switch person</button></div></div>
+    <nav aria-label="Main">${NAV.map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
+  </div></header><main class="wrap" id="main">${body}</main>`;
+}
+
+const loading = active => frame(active, '<p class="mut">Loading…</p>');
+
+// ---------- Router ----------
+
+const refresh = () => route(true);
+async function route(keep) {
+  if (!app.me) return showLogin();
+  app.seq++;
+  const h = location.hash.replace(/^#\/?/, '');
+  const [page, id, sub] = h.split('/');
+  if (keep !== true) window.scrollTo(0, 0);
+  try {
+    if (!page) return await pageHome();
+    if (page === 'repairs') return await pageBoard(id);
+    if (page === 'repair') return await pageRepair(Number(id));
+    if (page === 'checkin') return await pageCheckin(id ? Number(id) : null);
+    if (page === 'customers') return await pageCustomers();
+    if (page === 'customer') return id === 'new' ? pageCustomerEdit(null) : sub === 'edit' ? await pageCustomerEdit(Number(id)) : await pageCustomer(Number(id));
+    if (page === 'warranty') return await pageClaims(id);
+    if (page === 'claim') return await pageClaim(Number(id));
+    if (page === 'settings') return await pageSettings(id || 'me');
+    location.hash = '#/';
+  } catch (e) {
+    if (e === STALE) return;
+    frame('', `<div class="warn c-r">${esc(e.message)}</div><a class="btnlink" href="#/">Back to home</a>`);
+  }
+}
+window.addEventListener('hashchange', route);
+
+// ---------- Home ----------
+
+async function pageHome() {
+  loading('#/');
+  const [wos, claims] = await Promise.all([GET('/work-orders'), GET('/claims')]);
+  const n = s => wos.filter(w => w.status === s).length;
+  const late = wos.filter(w => w.promised_on && w.promised_on < today() && w.status !== 'ready').length;
+  const toFile = claims.filter(c => c.status === 'draft').length;
+  const waiting = claims.filter(c => c.status === 'submitted').length;
+  frame('#/', `
+    <form class="lookup" data-form="taglookup"><label for="tl" style="color:var(--ink);font-size:17px">Find a repair by tag number</label>
+      <input id="tl" name="tag" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="Tag #" autocomplete="off"><button class="pri">Open</button></form>
+    <div class="home">
+      <a class="big c-b" href="#/checkin">Check in a repair<small>Customer, machine, tag number</small></a>
+      <a class="big c-y" href="#/repairs">Repair board<small><b>${wos.length}</b> machine${wos.length === 1 ? '' : 's'} in the shop${late ? ` · <b style="color:var(--cr)">${late} past promised date</b>` : ''}</small></a>
+      <a class="big c-g" href="#/repairs/ready">Ready for pickup<small><b>${n('ready')}</b> waiting on the customer</small></a>
+      <a class="big c-p" href="#/customers">Find a customer<small>Phone number, name or serial number</small></a>
+      <a class="big c-o" href="#/warranty">Warranty claims<small><b>${toFile}</b> to submit · <b>${waiting}</b> waiting on manufacturer</small></a>
+      <a class="big c-n" href="#/settings">Settings<small>My PIN, add to this device, printing</small></a>
+    </div>
+    <div class="note">Pilot: repairs, customers, Ag/Timber cards and warranty claims live here. Keep ringing up sales and payments in Flyntlok for now.</div>`);
+  $('#tl')?.focus({ preventScroll: true });
+}
+
+// ---------- Repair board ----------
+
+async function pageBoard(filter) {
+  loading('#/repairs');
+  const closed = filter === 'closed';
+  const wos = await GET('/work-orders' + (closed ? '?which=closed' : ''));
+  const card = w => {
+    const late = w.promised_on && w.promised_on < today() && w.status !== 'ready';
+    const d = daysSince(w.created_at);
+    return `<a class="card ${STAT[w.status][1]}" href="#/repair/${w.id}"><b><span class="tagno">${w.tag}</span>${esc(w.customer_name)}</b>
+      <span>${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''}</span>
+      <span class="pb">${esc(w.problem).slice(0, 90)}</span>
+      <small>${d === 0 ? 'In today' : `In ${d} day${d === 1 ? '' : 's'}`}${w.tech_name ? ' · ' + esc(w.tech_name) : ''}${w.claim_count ? ' · Warranty' : ''}</small>
+      ${late ? `<small class="late">Promised ${fmtDate(w.promised_on)}</small>` : w.promised_on ? `<small>Promised ${fmtDate(w.promised_on)}</small>` : ''}</a>`;
+  };
+  let body;
+  if (closed) {
+    body = wos.length ? `<div class="list">${wos.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${w.tag} · ${esc(w.customer_name)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div>` : '<p class="empty">No closed repairs in the last 60 days.</p>';
+  } else {
+    const cols = filter === 'ready' ? ['ready'] : BOARD;
+    body = `<div class="board">${cols.map(s => {
+      const list = wos.filter(w => w.status === s);
+      return `<section class="col ${STAT[s][1]}"><h3>${STAT[s][0]}<span>${list.length}</span></h3>${list.map(card).join('') || '<p class="empty">None</p>'}</section>`;
+    }).join('')}</div>`;
+  }
+  frame('#/repairs', `<div class="bar"><h2>${closed ? 'Picked up (last 60 days)' : filter === 'ready' ? 'Ready for pickup' : 'Repair board'}</h2>
+    <div class="subnav" style="margin:0"><a href="#/repairs" ${!filter ? 'aria-current="page"' : ''}>In the shop</a><a href="#/repairs/ready" ${filter === 'ready' ? 'aria-current="page"' : ''}>Ready</a><a href="#/repairs/closed" ${closed ? 'aria-current="page"' : ''}>Picked up</a></div>
+    <a class="btnlink" href="#/checkin" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in</a></div>${body}`);
+}
+
+// ---------- One repair ----------
+
+async function pageRepair(id) {
+  loading('#/repairs');
+  const w = await GET('/work-orders/' + id);
+  app.cache.wo = w;
+  const st = STAT[w.status];
+  const open = !['picked_up', 'cancelled'].includes(w.status);
+  const techs = app.staff.filter(s => s.active !== false);
+  const warrantyNow = w.warranty_until && w.warranty_until >= today();
+  const partsTotal = w.lines.reduce((s, l) => s + l.qty * l.price, 0);
+  const custTotal = w.lines.filter(l => !l.warranty).reduce((s, l) => s + l.qty * l.price, 0);
+  frame('#/repairs', `
+    <div class="bar"><h2><span class="big-tag ${st[1]}">${w.tag}</span>${esc(w.customer_name)}</h2>${pill(st)}</div>
+    <p class="mut" style="margin-top:-6px">Repair #${w.number} · checked in ${fmtWhen(w.created_at)}${w.closed_at ? ' · closed ' + fmtWhen(w.closed_at) : ''}</p>
+    <div class="grid2">
+      <div>
+        <div class="panel"><h3>Where is it?</h3>
+          <div class="status-btns">${Object.entries(STAT).filter(([k]) => k !== 'cancelled' && k !== 'picked_up').map(([k, m]) =>
+            `<button class="${m[1]}" data-act="status" data-s="${k}" aria-pressed="${w.status === k}">${m[0]}</button>`).join('')}</div>
+          ${open ? `<div class="acts" style="justify-content:flex-start">
+            <button class="pri" data-act="pickup">Customer picked it up</button>
+            ${isCounter() ? '<button data-act="cancelwo">Cancel repair</button>' : ''}</div>
+            <p class="hint">Picking up frees tag ${w.tag} for the next machine. Charge the customer in Flyntlok during the pilot.</p>`
+            : `<div class="note">${st[0]} ${fmtWhen(w.closed_at)}. <button class="sm" data-act="reopen">Reopen</button></div>`}
+        </div>
+        <form class="panel form" data-form="wo" style="margin-top:16px;max-width:none"><h3>Details</h3>
+          <div class="row"><label>Machine<input name="unit_text" value="${esc(w.unit_text)}"></label><label>Serial number<input name="serial" value="${esc(w.serial)}" autocapitalize="characters"></label></div>
+          <label>Problem the customer told us<textarea name="problem">${esc(w.problem)}</textarea></label>
+          <div class="row" style="margin-top:10px">
+            <label>Technician<select name="tech_id"><option value="">Nobody yet</option>${techs.map(s => `<option value="${s.id}" ${s.id === w.tech_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+            <label>Promised by<input type="date" name="promised_on" value="${esc(w.promised_on || '')}"></label>
+            <label>Tag number<input name="tag" inputmode="numeric" value="${w.tag}" maxlength="4"></label>
+            <label>Estimate given ($)<input name="estimate" inputmode="decimal" value="${w.estimate ?? ''}"></label>
+          </div>
+          <button class="pri">Save details</button>
+        </form>
+        <div class="panel" style="margin-top:16px"><h3>Parts and labor</h3>
+          ${w.lines.length ? `<div class="scroll"><table class="wtbl"><thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Price</th><th>Warranty</th><th></th></tr></thead><tbody>
+            ${w.lines.map(l => `<tr><td>${l.kind === 'labor' ? 'Labor: ' : ''}${l.part_no ? `<span class="mono">${esc(l.part_no)}</span> ` : ''}${esc(l.description)}</td>
+              <td class="n">${l.qty}</td><td class="n">${money(l.price)}</td>
+              <td><label class="chk"><input type="checkbox" data-act="linewar" data-id="${l.id}" ${l.warranty ? 'checked' : ''}> Covered</label></td>
+              <td><button class="sm" data-act="linedel" data-id="${l.id}" aria-label="Remove">Remove</button></td></tr>`).join('')}
+            </tbody></table></div>
+            <p>Total ${money(partsTotal)}${partsTotal !== custTotal ? ` · customer pays ${money(custTotal)} · warranty ${money(partsTotal - custTotal)}` : ''}</p>` : '<p class="empty">Nothing added yet.</p>'}
+          <form data-form="line" style="margin-top:10px">
+            <div class="row"><label>Type<select name="kind"><option value="part">Part</option><option value="labor">Labor (hours)</option><option value="service">Service</option></select></label>
+              <label>Part number<input name="part_no" autocapitalize="characters"></label></div>
+            <div class="row"><label>Description<input name="description"></label><label>Qty or hours<input name="qty" inputmode="decimal" value="1"></label><label>Price each ($)<input name="price" inputmode="decimal"></label></div>
+            <label class="chk"><input type="checkbox" name="warranty" ${warrantyNow ? 'checked' : ''}> Covered by warranty</label>
+            <button>Add</button>
+          </form>
+        </div>
+      </div>
+      <div>
+        <div class="panel"><h3>Customer</h3>
+          <p style="margin:0"><a href="#/customer/${w.customer_id}"><b>${esc(w.customer_name)}</b></a><br>${esc(fmtPhone(w.customer_phone))}</p>
+          <p>Wants to hear from us by: ${pill(CONTACT[w.contact_pref])}</p>
+          ${w.unit_id ? `<p class="hint">Machine on file: ${esc([w.unit_brand, w.unit_model].filter(Boolean).join(' '))}${w.warranty_until ? ` · warranty ${warrantyNow ? 'until' : 'ended'} ${fmtDate(w.warranty_until)}` : ''}</p>` : ''}
+          ${warrantyNow ? '<div class="warn c-g">This machine is still under warranty.</div>' : ''}
+          <div class="acts" style="justify-content:flex-start"><button data-act="printwo">Print repair ticket</button>
+          ${w.claims.length ? w.claims.map(k => `<a class="btnlink" href="#/claim/${k.id}">Claim W-${k.number} · ${CLAIM[k.status][0]}</a>`).join('') : '<button data-act="newclaim">Start a warranty claim</button>'}</div>
+        </div>
+        <div class="panel" style="margin-top:16px"><h3>Notes and history</h3>
+          <form data-form="note"><label>Add a note<textarea name="text" placeholder="What you found, what you told the customer…"></textarea></label><button style="margin-top:8px">Save note</button></form>
+          <ul class="timeline" style="margin-top:14px">${w.events.map(e => `<li class="${e.kind === 'status' ? 'status' : ''}">${esc(e.text)}<small>${esc(e.staff_name || '')} · ${fmtWhen(e.created_at)}</small></li>`).join('')}</ul>
+        </div>
+      </div>
+    </div>`);
+}
+
+// ---------- Check in ----------
+
+async function pageCheckin(customerId) {
+  loading('#/checkin');
+  const free = await GET('/tags/free');
+  let c = null;
+  if (customerId) c = await GET('/customers/' + customerId);
+  app.cache.checkin = { c };
+  const techs = app.staff.filter(s => s.active !== false);
+  frame('#/checkin', `<div class="bar"><h2>Check in a repair</h2></div>
+    <form class="form" data-form="checkin">
+      <fieldset><legend>1. Customer</legend>
+        ${c ? `<p style="margin:0"><b>${esc(c.name)}</b> · ${esc(c.phones.map(p => fmtPhone(p.phone)).join(', '))} ${pill(CONTACT[c.contact_pref])}
+          <a href="#/checkin" class="sm">Change</a></p>${agWarn(c)}`
+          : `<label>Phone number or name<input id="csearch" data-act-input="csearch" autocomplete="off" placeholder="Start typing…"></label>
+             <div id="cresults" class="pick"></div>
+             <p class="hint">Not found? <a href="#/customer/new">Add a new customer</a> first.</p>`}
+      </fieldset>
+      ${c ? `<fieldset><legend>2. Machine</legend>
+        ${c.units.length ? `<label>Pick a machine on file<select name="unit_id" data-act-change="unitpick"><option value="">Not listed: type it below</option>
+          ${c.units.map(u => `<option value="${u.id}">${esc([u.brand, u.model || u.description].filter(Boolean).join(' '))}${u.serial ? ' · ' + esc(u.serial) : ''}</option>`).join('')}</select></label>` : ''}
+        <div id="newunit"><div class="row" style="margin-top:10px"><label>Brand<input name="brand" list="brands"></label><label>Model or description<input name="unit_text" placeholder="e.g. Toro TimeCutter 50 in"></label><label>Serial number<input name="serial" autocapitalize="characters"></label></div>
+          <label class="chk"><input type="checkbox" name="save_unit" checked> Save this machine to the customer's file</label></div>
+        <datalist id="brands">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
+      </fieldset>
+      <fieldset><legend>3. Tag and problem</legend>
+        <div class="row"><label>Tag number on the machine<input class="tagin" name="tag" inputmode="numeric" maxlength="4" value="${free.tag ?? ''}" data-act-input="tagcheck" required></label>
+          <div><p class="hint">Grab any free tag. The lowest free one is ${free.tag ?? 'none'}.</p><p id="tagmsg" class="tagok"></p></div></div>
+        <label>What's wrong? (what the customer said)<textarea name="problem" required></textarea></label>
+        <div class="row" style="margin-top:10px">
+          <label>Technician<select name="tech_id"><option value="">Assign later</option>${techs.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
+          <label>Promised by<input type="date" name="promised_on" min="${today()}"></label></div>
+      </fieldset>
+      <p class="err" id="err"></p>
+      <button class="pri" style="min-height:60px;font-size:19px">Check it in</button> <label class="chk" style="display:inline-flex"><input type="checkbox" name="print" > Print the repair ticket</label>` : ''}
+    </form>`);
+  if (!c) $('#csearch').focus();
+}
+
+function agWarn(c) {
+  if (c.ag_status === 'expired') return `<div class="warn c-r"><b>Ag/Timber card expired ${fmtDate(c.ag_expires)}.</b> Ask for the new card and update their file.</div>`;
+  if (c.ag_status === 'soon') return `<div class="warn c-y">Ag/Timber card expires ${fmtDate(c.ag_expires)}. Ask for the new one.</div>`;
+  if (c.ag_status === 'nodate') return '<div class="warn c-o">Ag/Timber number on file with no expiration date. Check the card and add the date.</div>';
+  return '';
+}
+
+let searchT;
+function customerSearch(input, targetSel, linkFn) {
+  clearTimeout(searchT);
+  const qv = input.value.trim();
+  searchT = setTimeout(async () => {
+    if (qv.length < 2) { $(targetSel).innerHTML = ''; return; }
+    try {
+      const list = await GET('/customers?q=' + encodeURIComponent(qv));
+      if (input.value.trim() !== qv) return;
+      $(targetSel).innerHTML = list.length ? list.map(c => `<div><p><b>${esc(c.name)}</b>${c.company ? ' · ' + esc(c.company) : ''}<small>${esc(c.phones.map(p => fmtPhone(p.phone)).join(' · '))}${c.ag_status === 'expired' ? ' · <span style="color:var(--cr)">Ag/Timber expired</span>' : ''}</small></p>${linkFn(c)}</div>`).join('')
+        : '<p class="empty">No customer found.</p>';
+    } catch (e) { oops(e); }
+  }, 250);
+}
+
+// ---------- Customers ----------
+
+async function pageCustomers() {
+  loading('#/customers');
+  const recent = await GET('/customers');
+  frame('#/customers', `<div class="bar"><h2>Customers</h2>${isCounter() ? '<a class="btnlink" href="#/customer/new" style="background:var(--y);color:#fff;border-color:var(--y)">+ New customer</a>' : ''}</div>
+    <label>Search by phone number, name, company, email or serial number<input id="cs" data-act-input="clist" autocomplete="off"></label>
+    <div id="clist" class="list" style="margin-top:14px">${custRows(recent)}</div>`);
+  $('#cs').focus();
+}
+const custRows = list => list.map(c => `<a class="${c.ag_status === 'expired' ? 'c-r' : CONTACT[c.contact_pref][1]}" href="#/customer/${c.id}"><b>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</b>
+  <span>${esc(c.phones.map(p => fmtPhone(p.phone)).join(' · '))}</span>${c.ag_status && AG[c.ag_status] ? pill(AG[c.ag_status]) : ''}</a>`).join('') || '<p class="empty">No customers found.</p>';
+
+async function pageCustomer(id) {
+  loading('#/customers');
+  const c = await GET('/customers/' + id);
+  app.cache.cust = c;
+  const ag = AG[c.ag_status];
+  frame('#/customers', `<div class="bar"><h2>${esc(c.name)}</h2>${pill(CONTACT[c.contact_pref])}${ag ? pill(ag) : ''}
+      ${isCounter() ? `<a class="btnlink" href="#/customer/${c.id}/edit">Edit</a>` : ''}<a class="btnlink" href="#/checkin/${c.id}" style="background:var(--y);color:#fff;border-color:var(--y)">Check in a repair</a></div>
+    ${agWarn(c)}
+    <div class="grid2"><div>
+      <div class="panel"><h3>Contact</h3>
+        <dl class="sum">${c.phones.map((p, i) => `<dt>${esc(p.label)}${i === 0 ? ' (account #)' : ''}</dt><dd><a href="tel:${p.phone}">${fmtPhone(p.phone)}</a></dd>`).join('')}
+        ${c.company ? `<dt>Company</dt><dd>${esc(c.company)}</dd>` : ''}${c.email ? `<dt>Email</dt><dd>${esc(c.email)}</dd>` : ''}${c.address ? `<dt>Address</dt><dd>${esc(c.address)}</dd>` : ''}</dl>
+        ${c.notes ? `<div class="note">${esc(c.notes)}</div>` : ''}
+      </div>
+      <div class="panel" style="margin-top:16px"><h3>Ag/Timber exemption</h3>
+        ${c.ag_number || c.ag_expires ? `<p>Number <b class="mono">${esc(c.ag_number || 'not entered')}</b> · expires <b>${c.ag_expires ? fmtDate(c.ag_expires) : 'not entered'}</b></p>` : '<p class="empty">No Ag/Timber card on file.</p>'}
+        ${c.has_ag_doc ? (c.ag_doc_type === 'application/pdf'
+          ? `<p><a class="btnlink" href="/api/customers/${c.id}/ag-doc" target="_blank" rel="noopener">Open the card (PDF)</a></p>`
+          : `<a href="/api/customers/${c.id}/ag-doc" target="_blank" rel="noopener"><img class="docimg" src="/api/customers/${c.id}/ag-doc?t=${Date.parse(c.updated_at)}" alt="Ag/Timber card"></a>`) : ''}
+        ${isCounter() ? `<div class="acts" style="justify-content:flex-start">
+          <label class="btnlink" style="cursor:pointer">${c.has_ag_doc ? 'Replace' : 'Add'} photo or PDF of the card<input type="file" accept="image/*,application/pdf" data-act-change="agdoc" hidden></label>
+          ${c.has_ag_doc ? `<a class="btnlink" href="/api/customers/${c.id}/ag-doc?download=1">Download</a><button data-act="agdel">Remove picture</button>` : ''}
+          <a class="btnlink" href="#/customer/${c.id}/edit">Change number or date</a></div>` : ''}
+      </div>
+    </div><div>
+      <div class="panel"><h3>Equipment</h3>
+        ${c.units.length ? `<div class="list">${c.units.map(u => {
+          const war = u.warranty_until ? (u.warranty_until >= today() ? ['Under warranty until ' + fmtDate(u.warranty_until), 'c-g'] : ['Warranty ended ' + fmtDate(u.warranty_until), 'c-n']) : null;
+          return `<a href="#" data-act="unitedit" data-id="${u.id}" class="${war ? war[1] : ''}"><b>${esc([u.brand, u.model || u.description].filter(Boolean).join(' ') || 'Machine')}</b><span>${u.serial ? 'Serial ' + esc(u.serial) : 'No serial'}${u.purchased_on ? ' · bought ' + fmtDate(u.purchased_on) : ''}</span>${war ? pill(war) : ''}</a>`;
+        }).join('')}</div>` : '<p class="empty">No equipment on file.</p>'}
+        <div id="unitform"></div>
+        <div class="acts" style="justify-content:flex-start"><button data-act="unitedit" data-id="">+ Add equipment</button></div>
+      </div>
+      <div class="panel" style="margin-top:16px"><h3>Repairs</h3>
+        ${c.repairs.length ? `<div class="list">${c.repairs.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${w.tag}</b><span>${esc(w.unit_text)} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')}</div>` : '<p class="empty">No repairs yet.</p>'}
+      </div>
+      ${c.claims.length ? `<div class="panel" style="margin-top:16px"><h3>Warranty claims</h3><div class="list">${c.claims.map(k => `<a class="${CLAIM[k.status][1]}" href="#/claim/${k.id}"><b>W-${k.number} · ${esc(k.brand)} ${esc(k.model)}</b>${pill(CLAIM[k.status])}</a>`).join('')}</div></div>` : ''}
+    </div></div>`);
+}
+
+function unitForm(u) {
+  u = u || {};
+  return `<form class="form" data-form="unit" data-id="${u.id || ''}" style="margin-top:14px;max-width:none"><fieldset><legend>${u.id ? 'Edit machine' : 'Add a machine'}</legend>
+    <div class="row"><label>Brand<input name="brand" list="brands2" value="${esc(u.brand)}"></label><label>Model<input name="model" value="${esc(u.model)}"></label></div>
+    <div class="row"><label>Description<input name="description" value="${esc(u.description)}" placeholder="e.g. 50 in zero-turn"></label><label>Serial number<input name="serial" value="${esc(u.serial)}" autocapitalize="characters"></label></div>
+    <div class="row"><label>Date bought<input type="date" name="purchased_on" value="${esc(u.purchased_on || '')}"></label><label>Warranty until<input type="date" name="warranty_until" value="${esc(u.warranty_until || '')}"></label></div>
+    <label>Notes<textarea name="notes">${esc(u.notes)}</textarea></label>
+    <datalist id="brands2">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
+    <div class="acts"><button type="button" data-act="unitcancel">Cancel</button><button class="pri">Save machine</button></div></fieldset></form>`;
+}
+
+function pageCustomerEdit(id) {
+  const c = id ? app.cache.cust && app.cache.cust.id === id ? app.cache.cust : null : null;
+  if (id && !c) return GET('/customers/' + id).then(x => { app.cache.cust = x; pageCustomerEdit(id); });
+  if (!isCounter()) { location.hash = id ? '#/customer/' + id : '#/customers'; return; }
+  const v = c || { phones: [], contact_pref: 'text' };
+  const ph = [0, 1, 2].map(i => v.phones[i] || { phone: '', label: ['Cell', 'Work', 'Home'][i] });
+  frame('#/customers', `<div class="bar"><h2>${c ? 'Edit ' + esc(c.name) : 'New customer'}</h2></div>
+    <form class="form" data-form="cust" data-id="${c ? c.id : ''}">
+      <fieldset><legend>Name</legend><div class="row"><label>Customer name<input name="name" required value="${esc(v.name)}" autocomplete="off"></label><label>Company (optional)<input name="company" value="${esc(v.company)}"></label></div></fieldset>
+      <fieldset><legend>Phone numbers</legend><p class="hint" style="margin-top:0">The first number is their account number. Up to 3.</p>
+        ${ph.map((p, i) => `<div class="row"><label>Phone ${i + 1}${i === 0 ? ' (required)' : ''}<input name="phone${i}" type="tel" inputmode="tel" value="${esc(fmtPhone(p.phone))}" ${i === 0 ? 'required' : ''}></label>
+          <label>Type<select name="label${i}">${['Cell', 'Work', 'Home', 'Other'].map(l => `<option ${l === p.label ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>`).join('')}
+      </fieldset>
+      <fieldset><legend>How do they want to hear from us?</legend>
+        <div class="status-btns">${Object.entries(CONTACT).map(([k, m]) => `<label class="chk ${m[1]}" style="background:var(--ct);border-radius:10px;padding:6px 12px;color:var(--ink)"><input type="radio" name="contact_pref" value="${k}" ${v.contact_pref === k ? 'checked' : ''}> ${m[0]}</label>`).join('')}</div>
+        <div class="row" style="margin-top:12px"><label>Email<input name="email" type="email" value="${esc(v.email)}" autocapitalize="off"></label><label>Address<input name="address" value="${esc(v.address)}"></label></div>
+      </fieldset>
+      <fieldset><legend>Ag/Timber exemption</legend>
+        <div class="row"><label>Ag/Timber number<input name="ag_number" value="${esc(v.ag_number)}" autocapitalize="characters"></label><label>Expires<input type="date" name="ag_expires" value="${esc(v.ag_expires || '')}"></label></div>
+        <p class="hint">Add a photo or PDF of the card from the customer page after saving.</p>
+      </fieldset>
+      <fieldset><legend>Notes</legend><textarea name="notes">${esc(v.notes)}</textarea></fieldset>
+      <p class="err" id="err"></p>
+      <div class="acts" style="justify-content:flex-start"><button class="pri">Save customer</button><a class="btnlink" href="${c ? '#/customer/' + c.id : '#/customers'}">Cancel</a></div>
+    </form>`);
+}
+
+// Photos are shrunk before sending so they upload fast on shop Wi-Fi
+function readDoc(file) {
+  return new Promise((resolve, reject) => {
+    if (file.type === 'application/pdf') {
+      if (file.size > 5 * 1024 * 1024) return reject(new Error('That PDF is over 5 MB.'));
+      const fr = new FileReader();
+      fr.onload = () => resolve({ type: 'application/pdf', data: String(fr.result).split(',')[1] });
+      fr.onerror = () => reject(new Error('Could not read the file.'));
+      return fr.readAsDataURL(file);
+    }
+    if (!file.type.startsWith('image/')) return reject(new Error('Use a photo or a PDF.'));
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const cv = document.createElement('canvas');
+      cv.width = Math.round(img.width * s); cv.height = Math.round(img.height * s);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      URL.revokeObjectURL(url);
+      resolve({ type: 'image/jpeg', data: cv.toDataURL('image/jpeg', 0.78).split(',')[1] });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not open that picture. Try taking it again.')); };
+    img.src = url;
+  });
+}
+
+// ---------- Warranty claims ----------
+
+async function pageClaims(filter) {
+  loading('#/warranty');
+  const all = await GET('/claims');
+  const counts = Object.fromEntries(Object.keys(CLAIM).map(k => [k, all.filter(c => c.status === k)]));
+  const list = filter && CLAIM[filter] ? counts[filter] : all;
+  frame('#/warranty', `<div class="bar"><h2>Warranty claims</h2></div>
+    <div class="stats">${Object.entries(CLAIM).map(([k, m]) => `<a class="stat ${m[1]}" href="#/warranty/${filter === k ? '' : k}" aria-pressed="${filter === k}" style="text-decoration:none"><span>${m[0]}</span><b>${counts[k].length}</b><small>${money(counts[k].reduce((s, c) => s + Number(k === 'paid' ? c.paid_amount ?? c.amount : c.amount), 0))}</small></a>`).join('')}</div>
+    <p class="hint">Start a claim from a repair so the parts and hours fill in. Claims are filed on each manufacturer's website; open a claim to copy each field.</p>
+    <div class="list" style="margin-top:12px">${list.map(k => `<a class="${CLAIM[k.status][1]}" href="#/claim/${k.id}"><b>W-${k.number} · ${esc(k.customer_name || '')}</b><span>${esc(k.brand)} ${esc(k.model)}${k.serial ? ' · ' + esc(k.serial) : ''}${k.wo_tag ? ' · tag ' + k.wo_tag : ''}</span><span>${money(k.amount)}</span>${pill(CLAIM[k.status])}</a>`).join('') || '<p class="empty">No claims here.</p>'}</div>`);
+}
+
+async function pageClaim(id) {
+  loading('#/warranty');
+  const k = await GET('/claims/' + id);
+  app.cache.claim = k;
+  const site = (app.settings.warranty_sites || {})[k.brand];
+  const brands = [...new Set([...Object.keys(app.settings.warranty_sites || {}), ...BRANDS, k.brand].filter(Boolean))];
+  const cp = (name, label, val, area) => `<div class="cpy"><label>${label}${area ? `<textarea name="${name}">${esc(val)}</textarea>` : `<input name="${name}" value="${esc(val ?? '')}">`}</label><button type="button" class="sm" data-act="copy" data-f="${name}">Copy</button></div>`;
+  frame('#/warranty', `<div class="bar"><h2>Warranty claim W-${k.number}</h2>${pill(CLAIM[k.status])}</div>
+    <p class="mut" style="margin-top:-6px">${esc(k.customer_name || '')}${k.wo_id ? ` · <a href="#/repair/${k.wo_id}">repair #${k.wo_number}, tag ${k.wo_tag}</a>` : ''}</p>
+    <div class="grid2"><form class="form" data-form="claim" style="max-width:none">
+      <fieldset><legend>Claim details (copy into the manufacturer website)</legend>
+        <div class="row"><label>Brand<select name="brand">${brands.map(b => `<option ${b === k.brand ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label><div></div></div>
+        ${cp('model', 'Model', k.model)}${cp('serial', 'Serial number', k.serial)}
+        <div class="row"><label>Date bought<input type="date" name="purchased_on" value="${esc(k.purchased_on || '')}"></label><label>Date it failed<input type="date" name="failed_on" value="${esc(k.failed_on || '')}"></label></div>
+        ${cp('complaint', 'Complaint', k.complaint, 1)}${cp('cause', 'Cause', k.cause, 1)}${cp('correction', 'Correction', k.correction, 1)}${cp('parts', 'Parts used', k.parts, 1)}
+        <div class="row">${cp('labor_hours', 'Labor hours', k.labor_hours)}${cp('amount', 'Claim amount ($)', k.amount)}</div>
+        <label>Inside notes (not sent)<textarea name="notes">${esc(k.notes)}</textarea></label>
+        <div class="acts"><button type="button" data-act="copyall">Copy everything</button><button class="pri">Save</button></div>
+      </fieldset></form>
+      <div><div class="panel"><h3>File it</h3>
+        ${site ? `<p><a class="btnlink" href="${esc(site)}" target="_blank" rel="noopener" style="background:var(--y);color:#fff;border-color:var(--y)">Open ${esc(k.brand)} warranty website</a></p>`
+          : `<div class="warn c-o">No website saved for ${esc(k.brand || 'this brand')}. ${isMgr() ? '<a href="#/settings/warranty">Add it in Settings</a>.' : 'Ask a manager to add it in Settings.'}</div>`}
+        <ol class="steps" style="padding-left:20px"><li>Open the website and sign in (we don't store website passwords).</li><li>Copy each field from here and paste it in.</li><li>Type the manufacturer's claim number below and tap <b>Submitted</b>.</li></ol>
+        <form class="form" data-form="claimstatus" style="max-width:none">
+          <div class="row"><label>Manufacturer claim number<input name="claim_ref" value="${esc(k.claim_ref)}"></label><label>Amount paid ($)<input name="paid_amount" inputmode="decimal" value="${k.paid_amount ?? ''}"></label></div>
+          <div class="status-btns" style="margin-top:10px">${Object.entries(CLAIM).map(([s, m]) => `<button class="${m[1]}" name="status" value="${s}" aria-pressed="${k.status === s}">${m[0]}</button>`).join('')}</div>
+        </form>
+        <p class="hint">${k.submitted_on ? 'Submitted ' + fmtDate(k.submitted_on) + '. ' : ''}${k.paid_on ? 'Paid ' + fmtDate(k.paid_on) + '.' : ''}</p>
+      </div></div></div>`);
+}
+
+function claimText() {
+  const f = formData($('[data-form=claim]'));
+  return [['Brand', f.brand], ['Model', f.model], ['Serial', f.serial], ['Purchased', f.purchased_on], ['Failed', f.failed_on], ['Complaint', f.complaint],
+    ['Cause', f.cause], ['Correction', f.correction], ['Parts', f.parts], ['Labor hours', f.labor_hours], ['Amount', f.amount]]
+    .filter(x => x[1]).map(([a, b]) => `${a}: ${b}`).join('\n');
+}
+
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); }
+  catch {
+    const ta = document.createElement('textarea'); ta.value = t; document.body.append(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+  }
+  toast('Copied. Paste it into the website.');
+}
+
+// ---------- Settings ----------
+
+const SET_TABS = [['me', 'My PIN', 0], ['device', 'This device', 0], ['staff', 'Staff', 1], ['shop', 'Shop', 1], ['warranty', 'Warranty websites', 1], ['import', 'Bring in Flyntlok data', 1], ['activity', 'Activity', 1]];
+
+async function pageSettings(tab) {
+  const tabs = SET_TABS.filter(t => !t[2] || isMgr());
+  if (!tabs.some(t => t[0] === tab)) tab = 'me';
+  loading('#/settings');
+  const S = app.settings;
+  let body = '';
+  if (tab === 'me') {
+    body = `<form class="form" data-form="mypin"><fieldset><legend>Change my PIN</legend>
+      <div class="row"><label>Current PIN<input name="old_pin" type="password" inputmode="numeric" required autocomplete="current-password"></label>
+      <label>New PIN (4 to 6 numbers)<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,6}" required autocomplete="new-password"></label></div>
+      <p class="err" id="err"></p><button class="pri">Change PIN</button></fieldset></form>`;
+  }
+  if (tab === 'device') body = deviceTab();
+  if (tab === 'staff') {
+    app.staff = await GET('/staff');
+    body = `<div class="list">${app.staff.map(s => `<a href="#" data-act="staffedit" data-id="${s.id}" class="${s.active ? esc(s.color) : 'c-n'}"><b>${esc(s.name)}</b><span>${ROLE[s.role]}${s.active ? '' : ' · turned off'}${s.locked_until && new Date(s.locked_until) > new Date() ? ' · locked out' : ''}</span></a>`).join('')}</div>
+      <div id="staffform"></div><div class="acts" style="justify-content:flex-start"><button class="pri" data-act="staffedit" data-id="">+ Add a person</button></div>
+      <p class="hint">Technicians: repairs, notes, parts and claims. Counter: also customers and cancelling repairs. Manager: also staff, settings and imports. Owner: everything, plus the full data download.</p>`;
+  }
+  if (tab === 'shop') {
+    body = `<form class="form" data-form="shop"><fieldset><legend>Repair tags</legend>
+        <div class="row"><label>Lowest tag number<input name="tmin" inputmode="numeric" value="${S.tags?.min ?? 1000}"></label><label>Highest tag number<input name="tmax" inputmode="numeric" value="${S.tags?.max ?? 9999}"></label></div></fieldset>
+      <fieldset><legend>Reports</legend><label>Report emails (one per line, owner and manager)<textarea name="emails">${esc((S.report_emails || []).join('\n'))}</textarea></label>
+        <p class="hint">Daily report emails start with the sales phase.</p></fieldset>
+      <fieldset><legend>Shared devices</legend><label>Sign out after this many minutes with no use (0 = never)<input name="idle" inputmode="numeric" value="${S.idle_lock_minutes ?? 15}"></label></fieldset>
+      <fieldset><legend>Warranty labor rate</legend><label>Dollars per hour on claims<input name="rate" inputmode="decimal" value="${S.warranty_labor_rate ?? 0}"></label></fieldset>
+      <p class="err" id="err"></p><button class="pri">Save</button>
+      ${app.me.role === 'owner' ? `<fieldset style="margin-top:20px"><legend>Your own copy of the data</legend><p class="hint" style="margin-top:0">Render backs up the database every day. This also gives you a file you keep.</p><a class="btnlink" href="/api/export">Download all shop data</a></fieldset>` : ''}</form>`;
+  }
+  if (tab === 'warranty') {
+    const sites = { ...Object.fromEntries(BRANDS.map(b => [b, ''])), ...(S.warranty_sites || {}) };
+    body = `<form class="form" data-form="sites"><fieldset><legend>Where each brand's claims are filed</legend>
+      ${Object.entries(sites).map(([b, u]) => `<label>${esc(b)}<input name="site_${esc(b)}" value="${esc(u)}" placeholder="https://" inputmode="url" autocapitalize="off"></label>`).join('')}
+      <div class="row" style="margin-top:12px"><label>Add a brand<input name="newbrand" placeholder="Brand name"></label><label>Its website<input name="newsite" placeholder="https://" autocapitalize="off"></label></div>
+      <p class="err" id="err"></p><button class="pri">Save websites</button></fieldset></form>`;
+  }
+  if (tab === 'import') {
+    body = `<div class="form"><fieldset><legend>Bring in customers and equipment from Flyntlok</legend>
+      <ol class="steps" style="padding-left:20px"><li>In Flyntlok, export customers to a CSV file (a spreadsheet file). Do equipment/units as a second file.</li>
+        <li>Pick the customers file below. Nothing is saved until you look at the preview and tap <b>Import now</b>.</li>
+        <li>Then do the equipment file. Machines are matched to customers by customer number or phone.</li></ol>
+      <div class="row"><label>What's in the file?<select id="impkind"><option value="customers">Customers</option><option value="units">Equipment (units)</option></select></label>
+        <label>CSV file<input type="file" id="impfile" accept=".csv,text/csv" data-act-change="impfile"></label></div>
+      <p class="hint">Running the same file again updates people instead of adding them twice.</p>
+      <div id="impout"></div></fieldset></div>`;
+  }
+  if (tab === 'activity') {
+    const rows = await GET('/audit');
+    body = `<div class="scroll"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th></tr></thead><tbody>${rows.map(a => `<tr><td>${fmtWhen(a.at)}</td><td>${esc(a.staff_name || '')}</td><td>${esc(a.action.replace(/_/g, ' '))}</td><td>${esc(a.detail)}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  frame('#/settings', `<div class="bar"><h2>Settings</h2></div><nav class="subnav" aria-label="Settings">${tabs.map(t => `<a href="#/settings/${t[0]}" ${t[0] === tab ? 'aria-current="page"' : ''}>${t[1]}</a>`).join('')}</nav>${body}`);
+}
+
+function staffForm(s) {
+  const v = s || { role: 'tech', color: 'c-b', active: true };
+  return `<form class="form" data-form="staff" data-id="${s ? s.id : ''}" style="margin-top:14px"><fieldset><legend>${s ? 'Edit ' + esc(s.name) : 'Add a person'}</legend>
+    <div class="row"><label>Name<input name="name" required value="${esc(v.name)}"></label>
+      <label>Job<select name="role">${Object.entries(ROLE).filter(([k]) => k !== 'owner' || app.me.role === 'owner' || v.role === 'owner').map(([k, t]) => `<option value="${k}" ${v.role === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>Color<select name="color">${Object.entries(COLORS).map(([k, t]) => `<option value="${k}" ${v.color === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+    <label>${s ? 'New PIN (leave empty to keep theirs)' : 'PIN (4 to 6 numbers)'}<input name="pin" inputmode="numeric" pattern="[0-9]{4,6}" ${s ? '' : 'required'} autocomplete="off"></label>
+    ${s ? `<label class="chk"><input type="checkbox" name="active" ${v.active ? 'checked' : ''}> Can sign in</label>` : ''}
+    ${s && s.locked_until && new Date(s.locked_until) > new Date() ? '<label class="chk"><input type="checkbox" name="unlock" checked> Unlock (too many wrong PINs)</label>' : ''}
+    <p class="err" id="err"></p>
+    <div class="acts"><button type="button" data-act="staffcancel">Cancel</button><button class="pri">Save</button></div></fieldset></form>`;
+}
+
+function devKind() {
+  const ua = navigator.userAgent;
+  if (/iPad|Macintosh/.test(ua) && navigator.maxTouchPoints > 1) return 'ipad';
+  if (/iPhone|iPod/.test(ua)) return 'iphone';
+  if (/Android/.test(ua)) return 'android';
+  if (/Windows/.test(ua)) return 'windows';
+  if (/Mac/.test(ua)) return 'mac';
+  return 'other';
+}
+const DEV = {
+  ipad: ['iPad', ['Open this page in <b>Safari</b>.', 'Tap the <b>Share</b> button (square with an arrow).', 'Tap <b>Add to Home Screen</b>, then <b>Add</b>.', 'The Brenham Repair logo is now on the home screen. Open it from there.']],
+  iphone: ['iPhone', ['Open this page in <b>Safari</b>.', 'Tap <b>Share</b> (square with an arrow) at the bottom.', 'Scroll down, tap <b>Add to Home Screen</b>, then <b>Add</b>.']],
+  android: ['Android', ['Tap <b>Add to home screen</b> below. If there is no button, open the <b>⋮</b> menu in Chrome.', 'Tap <b>Install app</b> or <b>Add to Home screen</b>.', 'The Brenham Repair icon is on your home screen and in your apps.']],
+  windows: ['Windows computer', ['Tap <b>Add to this computer</b> below. Or, in Edge or Chrome, open the <b>⋯</b> menu, then <b>Apps</b> (Edge) or <b>Cast, save and share</b> (Chrome), then <b>Install</b>.', 'Pick <b>Pin to taskbar</b> and <b>Create desktop shortcut</b>.', 'To open it every time the computer starts (Edge): open <b>edge://apps</b>, find Brenham Repair, tap <b>⋯</b>, and turn on <b>Start app when you sign in</b>.']],
+  mac: ['Mac', ['In Safari: <b>File</b>, then <b>Add to Dock</b>. In Chrome: <b>⋮</b>, then <b>Cast, save and share</b>, then <b>Install</b>.']],
+  other: ['This device', ['Use your browser menu to add this page to the home screen or install it.']]
+};
+
+let installEv = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEv = e; });
+
+function deviceTab() {
+  const k = devKind();
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const paper = localStorage.getItem('br_paper') || 'letter';
+  const place = localStorage.getItem('br_place') || 'office';
+  return `<div class="grid2"><div class="panel"><h3>Put Brenham Repair on this ${DEV[k][0]}</h3>
+      <div class="devtile"><img src="/img/icon-192.png" alt=""><div>${installed ? '<p class="tagok" style="color:var(--ok)">Already added. You are using the app.</p>' : ''}
+        ${!installed && installEv ? `<button class="pri" data-act="install">${k === 'windows' || k === 'mac' ? 'Add to this computer' : 'Add to home screen'}</button>` : ''}</div></div>
+      <div class="steps"><ol>${DEV[k][1].map(s => `<li>${s}</li>`).join('')}</ol></div>
+      <details><summary>Steps for other devices</summary>${Object.entries(DEV).filter(([x]) => x !== k && x !== 'other').map(([, d]) => `<p><b>${d[0]}</b></p><ol>${d[1].map(s => `<li>${s}</li>`).join('')}</ol>`).join('')}</details>
+    </div>
+    <form class="panel form" data-form="printset" style="max-width:none"><h3>Printing from this device</h3>
+      <label>Where is this device used?<select name="place">${[['office', 'Shop office'], ['home', 'Home'], ['road', 'On the road (truck, field)']].map(([v, t]) => `<option value="${v}" ${place === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label style="margin-top:10px">Paper<select name="paper">${[['letter', 'Regular paper (letter)'], ['80', 'Receipt printer 80 mm (3 in)'], ['58', 'Small receipt printer 58 mm (2 in)']].map(([v, t]) => `<option value="${v}" ${paper === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <p class="hint">Printing uses the device's own print screen: on iPad and iPhone, AirPrint; on Android, the printer's app or Mopria; on Windows, any installed printer. On the road, a small Bluetooth receipt printer with an app works best.</p>
+      <div class="acts" style="justify-content:flex-start"><button class="pri">Save</button><button type="button" data-act="testprint">Print a test page</button></div></form></div>`;
+}
+
+function printDoc(html) {
+  const pa = $('#printarea');
+  const paper = localStorage.getItem('br_paper') || 'letter';
+  pa.className = paper === 'letter' ? 'fletter' : 'f' + paper;
+  pa.innerHTML = html;
+  setTimeout(() => window.print(), 100);
+}
+function woTicket(w) {
+  const S = app.settings.shop || {};
+  return `<div class="pr"><img class="plogo" src="/img/logo.jpg" alt=""><p class="pc">${esc(S.address)}<br>${esc(S.phone)}</p>
+    <p class="pc"><span class="bigtag">${w.tag}</span></p><h2>Repair #${w.number}</h2>
+    <table><tr><td>Customer</td><td>${esc(w.customer_name)}</td></tr><tr><td>Phone</td><td>${esc(fmtPhone(w.customer_phone))}</td></tr>
+    <tr><td>Machine</td><td>${esc(w.unit_text)}</td></tr>${w.serial ? `<tr><td>Serial</td><td>${esc(w.serial)}</td></tr>` : ''}
+    <tr><td>Checked in</td><td>${fmtWhen(w.created_at)}</td></tr>${w.promised_on ? `<tr><td>Promised</td><td>${fmtDate(w.promised_on)}</td></tr>` : ''}</table>
+    <h2>Problem</h2><p>${esc(w.problem)}</p><p class="pc" style="margin-top:12px">Hours: ${esc(S.hours)}</p></div>`;
+}
+
+// ---------- Flyntlok import ----------
+
+async function runImport(commit) {
+  const out = $('#impout');
+  const kind = $('#impkind').value;
+  const csv = app.cache.importCsv;
+  if (!csv) return;
+  out.innerHTML = `<p class="mut">${commit ? 'Importing…' : 'Reading the file…'}</p>`;
+  try {
+    const r = await POST('/import/' + kind, { csv, commit });
+    const sample = kind === 'customers'
+      ? r.sample.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.phones.map(fmtPhone).join(', '))}</td><td>${esc(c.email)}</td><td>${esc(c.ag_number)}${c.ag_expires ? ' · ' + fmtDate(c.ag_expires) : ''}</td></tr>`).join('')
+      : r.sample.map(u => `<tr><td>${esc(u.brand)} ${esc(u.model || u.description)}</td><td>${esc(u.serial)}</td><td>${esc(u.customer_ref || fmtPhone(u.phone))}</td><td>${fmtDate(u.purchased_on)}</td></tr>`).join('');
+    out.innerHTML = `${commit ? `<div class="warn c-g"><b>Done.</b> ${r.added} added, ${r.updated} updated${r.skipped ? `, ${r.skipped} skipped` : ''}.</div>` : `<div class="warn c-b">Found <b>${r.rows}</b> rows. Columns recognized: ${esc(r.columns_found.join(', '))}.</div>`}
+      ${!commit ? `<p><b>First rows, as they will be saved:</b></p><div class="scroll"><table><tbody>${sample}</tbody></table></div>` : ''}
+      ${r.problems.length ? `<details ${commit ? '' : 'open'}><summary>${r.problems.length} row${r.problems.length === 1 ? '' : 's'} to look at</summary><ul>${r.problems.map(p => `<li>Line ${p.line}: ${esc(p.problem)}</li>`).join('')}</ul></details>` : ''}
+      ${!commit ? '<div class="acts" style="justify-content:flex-start"><button class="pri" data-act="impgo">Import now</button></div>' : ''}`;
+  } catch (e) { out.innerHTML = `<div class="warn c-r">${esc(e.message)}</div>`; }
+}
+
+// ---------- Taps and forms ----------
+
+const ACT = {
+  reload: () => location.reload(),
+  pickname: d => { app.login = { id: d.id ? Number(d.id) : null, pin: '' }; renderLogin(); },
+  pin: d => { if (app.login.pin.length < 6) app.login.pin += d.n; renderLogin(); if (app.login.pin.length === 6) doLogin(); },
+  pinback: () => { app.login.pin = app.login.pin.slice(0, -1); renderLogin(); },
+  pingo: () => doLogin(),
+  lock: () => lock(),
+  status: async d => {
+    const w = app.cache.wo;
+    try { await PATCH('/work-orders/' + w.id, { status: d.s }); toast(STAT[d.s][0]); refresh(); } catch (e) { oops(e); }
+  },
+  pickup: async () => {
+    const w = app.cache.wo;
+    if (!confirm(`Mark tag ${w.tag} picked up? Charge the customer in Flyntlok.`)) return;
+    try { await PATCH('/work-orders/' + w.id, { status: 'picked_up' }); toast(`Picked up. Tag ${w.tag} is free.`); location.hash = '#/repairs'; } catch (e) { oops(e); }
+  },
+  cancelwo: async () => {
+    const w = app.cache.wo;
+    if (!confirm('Cancel this repair? The tag becomes free.')) return;
+    try { await PATCH('/work-orders/' + w.id, { status: 'cancelled' }); location.hash = '#/repairs'; } catch (e) { oops(e); }
+  },
+  reopen: async () => {
+    const w = app.cache.wo;
+    try { await PATCH('/work-orders/' + w.id, { status: 'in_repair' }); refresh(); } catch (e) { oops(e); }
+  },
+  linewar: async (d, el) => { try { await PATCH('/lines/' + d.id, { warranty: el.checked }); refresh(); } catch (e) { oops(e); } },
+  linedel: async d => { if (!confirm('Remove this line?')) return; try { await api('DELETE', '/lines/' + d.id); refresh(); } catch (e) { oops(e); } },
+  printwo: () => printDoc(woTicket(app.cache.wo)),
+  newclaim: async () => {
+    try { const k = await POST('/claims', { wo_id: app.cache.wo.id }); location.hash = '#/claim/' + k.id; } catch (e) { oops(e); }
+  },
+  pickcust: d => { location.hash = '#/checkin/' + d.id; },
+  unitedit: d => {
+    const u = d.id ? app.cache.cust.units.find(x => x.id === Number(d.id)) : null;
+    $('#unitform').innerHTML = unitForm(u);
+    $('#unitform').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  },
+  unitcancel: () => { $('#unitform').innerHTML = ''; },
+  agdel: async () => {
+    if (!confirm('Remove the card picture?')) return;
+    try { await api('DELETE', `/customers/${app.cache.cust.id}/ag-doc`); refresh(); } catch (e) { oops(e); }
+  },
+  copy: d => copyText($(`[data-form=claim] [name=${d.f}]`).value),
+  copyall: () => copyText(claimText()),
+  staffedit: d => {
+    const s = d.id ? app.staff.find(x => x.id === Number(d.id)) : null;
+    $('#staffform').innerHTML = staffForm(s);
+    $('#staffform').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  },
+  staffcancel: () => { $('#staffform').innerHTML = ''; },
+  install: async () => { if (!installEv) return; installEv.prompt(); await installEv.userChoice; installEv = null; route(); },
+  testprint: () => printDoc(`<div class="pr"><img class="plogo" src="/img/logo.jpg" alt=""><h2 class="pc">Test page</h2><p class="pc">If you can read this, printing works from this device.</p><p class="pc">${new Date().toLocaleString()}</p></div>`),
+  impgo: () => runImport(true)
+};
+
+const FORM = {
+  setup: async f => {
+    try { app.me = await POST('/setup', f); await afterLogin(); } catch (e) { $('#err').textContent = e.message; }
+  },
+  taglookup: async f => {
+    const tag = Number(f.tag);
+    if (!tag && tag !== 0) return;
+    try {
+      const r = await GET('/tags/' + tag);
+      if (r.repair) location.hash = '#/repair/' + r.repair.id;
+      else toast(`Tag ${tag} is not on a repair right now.`);
+    } catch (e) { oops(e); }
+  },
+  wo: async f => {
+    const w = app.cache.wo;
+    try { await PATCH('/work-orders/' + w.id, { ...f, tag: Number(f.tag) }); toast('Saved'); refresh(); } catch (e) { oops(e); }
+  },
+  line: async f => {
+    try { await POST(`/work-orders/${app.cache.wo.id}/lines`, f); refresh(); } catch (e) { oops(e); }
+  },
+  note: async f => {
+    try { await POST(`/work-orders/${app.cache.wo.id}/notes`, f); refresh(); } catch (e) { oops(e); }
+  },
+  checkin: async (f, form) => {
+    const c = app.cache.checkin.c;
+    const btn = form.querySelector('button.pri'); btn.disabled = true;
+    try {
+      const body = { ...f, customer_id: c.id, tag: Number(f.tag) };
+      if (f.unit_id) { delete body.save_unit; }
+      const w = await POST('/work-orders', body);
+      toast(`Checked in on tag ${w.tag}`);
+      if (f.print) { const full = await GET('/work-orders/' + w.id); printDoc(woTicket(full)); }
+      location.hash = '#/repair/' + w.id;
+    } catch (e) { $('#err').textContent = e.message; btn.disabled = false; }
+  },
+  cust: async (f, form) => {
+    const id = form.dataset.id;
+    const phones = [0, 1, 2].map(i => ({ phone: f['phone' + i], label: f['label' + i] })).filter(p => p.phone.trim());
+    const body = { name: f.name, company: f.company, email: f.email, address: f.address, notes: f.notes, contact_pref: f.contact_pref, ag_number: f.ag_number, ag_expires: f.ag_expires, phones };
+    try {
+      const c = id ? await PATCH('/customers/' + id, body) : await POST('/customers', body);
+      toast('Customer saved'); location.hash = '#/customer/' + c.id;
+    } catch (e) { $('#err').textContent = e.message; }
+  },
+  unit: async (f, form) => {
+    const id = form.dataset.id;
+    try {
+      if (id) await PATCH('/units/' + id, f); else await POST('/units', { ...f, customer_id: app.cache.cust.id });
+      toast('Machine saved'); refresh();
+    } catch (e) { oops(e); }
+  },
+  claim: async f => {
+    try { await PATCH('/claims/' + app.cache.claim.id, f); toast('Claim saved'); refresh(); } catch (e) { oops(e); }
+  },
+  claimstatus: async (f, _form, submitter) => {
+    const k = app.cache.claim;
+    const body = { ...formData($('[data-form=claim]')), claim_ref: f.claim_ref, paid_amount: f.paid_amount };
+    if (submitter && submitter.name === 'status') body.status = submitter.value;
+    try { await PATCH('/claims/' + k.id, body); toast('Claim ' + CLAIM[body.status || k.status][0].toLowerCase()); refresh(); } catch (e) { oops(e); }
+  },
+  mypin: async (f, form) => {
+    try { await POST('/my-pin', f); toast('PIN changed'); form.reset(); $('#err').textContent = ''; } catch (e) { $('#err').textContent = e.message; }
+  },
+  staff: async (f, form) => {
+    const id = form.dataset.id;
+    const body = { name: f.name, role: f.role, color: f.color };
+    if (f.pin) body.pin = f.pin;
+    if (id) { body.active = f.active; if (f.unlock) body.unlock = true; }
+    try { if (id) await PATCH('/staff/' + id, body); else await POST('/staff', { ...body, pin: f.pin }); toast('Saved'); refresh(); } catch (e) { $('#err').textContent = e.message; }
+  },
+  shop: async f => {
+    try {
+      app.settings = await PUT('/settings', {
+        tags: { min: Number(f.tmin), max: Number(f.tmax) }, report_emails: f.emails.split(/[\s,;]+/).filter(Boolean),
+        idle_lock_minutes: Number(f.idle), warranty_labor_rate: Number(f.rate)
+      });
+      startIdle(); toast('Settings saved');
+    } catch (e) { $('#err').textContent = e.message; }
+  },
+  sites: async f => {
+    const sites = {};
+    for (const [k, v] of Object.entries(f)) if (k.startsWith('site_')) sites[k.slice(5)] = v.trim();
+    if (f.newbrand.trim()) sites[f.newbrand.trim()] = f.newsite.trim();
+    try { app.settings = await PUT('/settings', { warranty_sites: sites }); toast('Websites saved'); refresh(); } catch (e) { $('#err').textContent = e.message; }
+  },
+  printset: f => { localStorage.setItem('br_paper', f.paper); localStorage.setItem('br_place', f.place); toast('Print settings saved for this device'); }
+};
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'button') return;
+  if (el.tagName === 'A' || el.tagName === 'BUTTON') e.preventDefault();
+  const fn = ACT[el.dataset.act];
+  if (fn) fn(el.dataset, el);
+});
+
+document.addEventListener('submit', e => {
+  const form = e.target.closest('[data-form]');
+  if (!form) return;
+  e.preventDefault();
+  const fn = FORM[form.dataset.form];
+  if (fn) fn(formData(form), form, e.submitter);
+});
+
+document.addEventListener('input', e => {
+  const t = e.target.dataset.actInput;
+  if (t === 'csearch') customerSearch(e.target, '#cresults', c => `<button class="sm pri" data-act="pickcust" data-id="${c.id}">Pick</button>`);
+  if (t === 'clist') {
+    clearTimeout(searchT);
+    const qv = e.target.value.trim();
+    searchT = setTimeout(async () => { try { $('#clist').innerHTML = custRows(await GET('/customers?q=' + encodeURIComponent(qv))); } catch (er) { oops(er); } }, 250);
+  }
+  if (t === 'tagcheck') {
+    clearTimeout(searchT);
+    const v = e.target.value.trim();
+    searchT = setTimeout(async () => {
+      const m = $('#tagmsg');
+      if (!m) return;
+      if (!/^\d{1,4}$/.test(v)) { m.textContent = ''; return; }
+      try {
+        const r = await GET('/tags/' + Number(v));
+        if (!document.contains(m)) return;
+        m.style.color = r.free ? 'var(--ok)' : 'var(--red)';
+        m.textContent = r.free ? `Tag ${v} is free.` : `Tag ${v} is already on ${r.repair.customer_name}'s repair #${r.repair.number}.`;
+      } catch { m.textContent = ''; }
+    }, 300);
+  }
+});
+
+document.addEventListener('change', async e => {
+  const t = e.target.dataset.actChange;
+  if (t === 'unitpick') $('#newunit').hidden = !!e.target.value;
+  if (t === 'agdoc') {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      toast('Uploading…');
+      const doc = await readDoc(file);
+      await PUT(`/customers/${app.cache.cust.id}/ag-doc`, doc);
+      toast('Card saved'); refresh();
+    } catch (er) { oops(er); }
+  }
+  if (t === 'impfile') {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > 25 * 1024 * 1024) return oops(new Error('That file is over 25 MB.'));
+    app.cache.importCsv = await file.text();
+    runImport(false);
+  }
+  if (e.target.id === 'impkind' && app.cache.importCsv) runImport(false);
+});
+
+const setOnline = () => { $('#offline').hidden = navigator.onLine; };
+window.addEventListener('online', setOnline);
+window.addEventListener('offline', setOnline);
+setOnline();
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+boot();

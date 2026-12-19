@@ -1,0 +1,4 @@
+Customer ID,First Name,Last Name,Company,Mobile Phone,Work Phone,Email,Address,City,State,Zip,Tax Exempt Number,Ag Expiration
+F100,Sample,Farmer,Sample Ranch,(979) 555-0190,979-555-0191,sample@example.com,100 Test Rd,Brenham,TX,77833,AG-TEST-1,12/31/2025
+F101,Pat,Example,,979.555.0192,,,,,,,,
+F102,Dup,Phone,,(979) 555-0190,,,,,,,,

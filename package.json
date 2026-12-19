@@ -1,0 +1,20 @@
+{
+  "name": "brenham-repair",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shop software for Brenham Repair Center: repairs, customers, Ag/Timber cards and warranty claims.",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "migrate": "node server/migrate.js",
+    "test": "node --test test/*.test.js",
+    "test:browser": "node test/e2e-browser.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
+  }
+}

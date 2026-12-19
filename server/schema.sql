@@ -1,0 +1,174 @@
+-- Brenham Repair shop software: database schema.
+-- Every statement is safe to run again (migrate runs this file on each start).
+
+CREATE TABLE IF NOT EXISTS staff (
+  id          serial PRIMARY KEY,
+  name        text NOT NULL,
+  role        text NOT NULL CHECK (role IN ('owner','manager','counter','tech')),
+  pin_hash    text NOT NULL,
+  color       text NOT NULL DEFAULT 'c-b',
+  active      boolean NOT NULL DEFAULT true,
+  failed_pins integer NOT NULL DEFAULT 0,
+  locked_until timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash  text PRIMARY KEY,
+  staff_id    integer NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+  device      text NOT NULL DEFAULT '',
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  expires_at  timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_staff ON sessions(staff_id);
+
+CREATE TABLE IF NOT EXISTS customers (
+  id           serial PRIMARY KEY,
+  name         text NOT NULL,
+  company      text NOT NULL DEFAULT '',
+  email        text NOT NULL DEFAULT '',
+  address      text NOT NULL DEFAULT '',
+  contact_pref text NOT NULL DEFAULT 'text' CHECK (contact_pref IN ('text','email','both','call')),
+  notes        text NOT NULL DEFAULT '',
+  -- Texas Ag/Timber registration (sales tax exemption)
+  ag_number    text NOT NULL DEFAULT '',
+  ag_expires   date,
+  ag_doc       bytea,
+  ag_doc_type  text NOT NULL DEFAULT '',
+  flyntlok_id  text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS customers_flyntlok ON customers(flyntlok_id) WHERE flyntlok_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS customers_name ON customers(lower(name));
+
+-- Up to 3 phone numbers per customer. A phone number is the account number,
+-- so one number belongs to one customer only. Stored as 10 digits.
+CREATE TABLE IF NOT EXISTS customer_phones (
+  id          serial PRIMARY KEY,
+  customer_id integer NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  phone       text NOT NULL UNIQUE CHECK (phone ~ '^[0-9]{10}$'),
+  label       text NOT NULL DEFAULT 'Cell',
+  position    integer NOT NULL DEFAULT 1 CHECK (position BETWEEN 1 AND 3)
+);
+CREATE INDEX IF NOT EXISTS customer_phones_cust ON customer_phones(customer_id);
+
+-- Equipment a customer owns (serial numbers and warranty)
+CREATE TABLE IF NOT EXISTS units (
+  id             serial PRIMARY KEY,
+  customer_id    integer REFERENCES customers(id) ON DELETE SET NULL,
+  brand          text NOT NULL DEFAULT '',
+  model          text NOT NULL DEFAULT '',
+  description    text NOT NULL DEFAULT '',
+  serial         text NOT NULL DEFAULT '',
+  purchased_on   date,
+  warranty_until date,
+  notes          text NOT NULL DEFAULT '',
+  flyntlok_id    text,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS units_cust ON units(customer_id);
+CREATE INDEX IF NOT EXISTS units_serial ON units(lower(serial));
+CREATE UNIQUE INDEX IF NOT EXISTS units_flyntlok ON units(flyntlok_id) WHERE flyntlok_id IS NOT NULL;
+
+CREATE SEQUENCE IF NOT EXISTS wo_number START 1001;
+
+-- Repairs. The tag is the reusable 4-digit paper tag on the machine.
+CREATE TABLE IF NOT EXISTS work_orders (
+  id          serial PRIMARY KEY,
+  number      integer NOT NULL UNIQUE DEFAULT nextval('wo_number'),
+  tag         integer NOT NULL CHECK (tag BETWEEN 0 AND 9999),
+  customer_id integer NOT NULL REFERENCES customers(id),
+  unit_id     integer REFERENCES units(id) ON DELETE SET NULL,
+  unit_text   text NOT NULL DEFAULT '',
+  serial      text NOT NULL DEFAULT '',
+  problem     text NOT NULL DEFAULT '',
+  status      text NOT NULL DEFAULT 'checked_in'
+              CHECK (status IN ('checked_in','diagnosing','waiting_parts','in_repair','ready','picked_up','cancelled')),
+  tech_id     integer REFERENCES staff(id) ON DELETE SET NULL,
+  promised_on date,
+  estimate    numeric(10,2),
+  labor_hours numeric(6,2) NOT NULL DEFAULT 0,
+  created_by  integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now(),
+  closed_at   timestamptz
+);
+-- A tag can be on only one open repair at a time; it frees up at pickup.
+CREATE UNIQUE INDEX IF NOT EXISTS work_orders_open_tag ON work_orders(tag)
+  WHERE status NOT IN ('picked_up','cancelled');
+CREATE INDEX IF NOT EXISTS work_orders_cust ON work_orders(customer_id);
+CREATE INDEX IF NOT EXISTS work_orders_status ON work_orders(status);
+
+-- Parts and labor on a repair (for estimates and warranty claims;
+-- invoicing and payment come in the next phase)
+CREATE TABLE IF NOT EXISTS wo_lines (
+  id          serial PRIMARY KEY,
+  wo_id       integer NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+  kind        text NOT NULL DEFAULT 'part' CHECK (kind IN ('part','labor','service')),
+  part_no     text NOT NULL DEFAULT '',
+  description text NOT NULL DEFAULT '',
+  qty         numeric(10,2) NOT NULL DEFAULT 1,
+  price       numeric(10,2) NOT NULL DEFAULT 0,
+  warranty    boolean NOT NULL DEFAULT false,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS wo_lines_wo ON wo_lines(wo_id);
+
+-- History of each repair: notes and status changes, who and when
+CREATE TABLE IF NOT EXISTS wo_events (
+  id         serial PRIMARY KEY,
+  wo_id      integer NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+  staff_id   integer REFERENCES staff(id) ON DELETE SET NULL,
+  kind       text NOT NULL DEFAULT 'note',
+  text       text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS wo_events_wo ON wo_events(wo_id);
+
+CREATE SEQUENCE IF NOT EXISTS claim_number START 1001;
+
+-- Warranty claims. These are filed on each manufacturer's website;
+-- this keeps the details ready to copy and tracks the result.
+CREATE TABLE IF NOT EXISTS warranty_claims (
+  id           serial PRIMARY KEY,
+  number       integer NOT NULL UNIQUE DEFAULT nextval('claim_number'),
+  wo_id        integer REFERENCES work_orders(id) ON DELETE SET NULL,
+  customer_id  integer REFERENCES customers(id) ON DELETE SET NULL,
+  unit_id      integer REFERENCES units(id) ON DELETE SET NULL,
+  brand        text NOT NULL DEFAULT '',
+  model        text NOT NULL DEFAULT '',
+  serial       text NOT NULL DEFAULT '',
+  purchased_on date,
+  failed_on    date,
+  complaint    text NOT NULL DEFAULT '',
+  cause        text NOT NULL DEFAULT '',
+  correction   text NOT NULL DEFAULT '',
+  parts        text NOT NULL DEFAULT '',
+  labor_hours  numeric(6,2) NOT NULL DEFAULT 0,
+  amount       numeric(10,2) NOT NULL DEFAULT 0,
+  status       text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','submitted','paid','denied')),
+  claim_ref    text NOT NULL DEFAULT '',
+  submitted_on date,
+  paid_on      date,
+  paid_amount  numeric(10,2),
+  notes        text NOT NULL DEFAULT '',
+  created_by   integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS warranty_claims_status ON warranty_claims(status);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   text PRIMARY KEY,
+  value jsonb NOT NULL
+);
+
+-- Who did what (logins, edits, imports)
+CREATE TABLE IF NOT EXISTS audit_log (
+  id       bigserial PRIMARY KEY,
+  staff_id integer REFERENCES staff(id) ON DELETE SET NULL,
+  action   text NOT NULL,
+  detail   text NOT NULL DEFAULT '',
+  at       timestamptz NOT NULL DEFAULT now()
+);

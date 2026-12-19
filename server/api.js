@@ -1,0 +1,763 @@
+'use strict';
+const express = require('express');
+const db = require('./db');
+const auth = require('./auth');
+const fl = require('./flyntlok');
+
+const r = express.Router();
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const log = (staffId, action, detail = '') =>
+  db.q('INSERT INTO audit_log(staff_id, action, detail) VALUES ($1,$2,$3)', [staffId, action, String(detail).slice(0, 1000)]);
+
+class Bad extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
+const str = (v, max = 2000) => (v == null ? '' : String(v).trim().slice(0, max));
+const dateOrNull = v => (v ? fl.isoDate(v) : null);
+const numOrNull = v => (v === '' || v == null || isNaN(Number(v)) ? null : Number(v));
+
+const STATUSES = ['checked_in', 'diagnosing', 'waiting_parts', 'in_repair', 'ready', 'picked_up', 'cancelled'];
+const CONTACT = ['text', 'email', 'both', 'call'];
+const ROLES = ['owner', 'manager', 'counter', 'tech'];
+const COLORS = ['c-b', 'c-p', 'c-o', 'c-y', 'c-g', 'c-r', 'c-n'];
+const CLAIM_STATUSES = ['draft', 'submitted', 'paid', 'denied'];
+
+// ---------- Setup and sign-in ----------
+
+r.get('/setup-status', wrap(async (_req, res) => {
+  const n = await db.one('SELECT count(*)::int AS n FROM staff');
+  res.json({ needsSetup: n.n === 0, setupCodeRequired: !!process.env.SETUP_CODE });
+}));
+
+// First run only: creates the owner account. Needs SETUP_CODE when one is set.
+r.post('/setup', wrap(async (req, res) => {
+  const { code, name, pin } = req.body || {};
+  if (process.env.SETUP_CODE && String(code || '').trim() !== process.env.SETUP_CODE) throw new Bad('That setup code is not right.', 403);
+  if (!str(name)) throw new Bad('Type your name.');
+  if (!auth.validPin(pin)) throw new Bad('PIN must be 4 to 6 numbers.');
+  const s = await db.tx(async c => {
+    const n = (await c.query('SELECT count(*)::int AS n FROM staff')).rows[0].n;
+    if (n > 0) throw new Bad('Setup is already done. Sign in instead.', 409);
+    return (await c.query(
+      "INSERT INTO staff(name, role, pin_hash, color) VALUES ($1,'owner',$2,'c-g') RETURNING id, name, role, color",
+      [str(name, 60), auth.hashPin(pin)])).rows[0];
+  });
+  await auth.startSession(res, s.id, req.headers['user-agent']);
+  await log(s.id, 'setup', 'Owner account created');
+  res.json(s);
+}));
+
+r.get('/staff-list', wrap(async (_req, res) => {
+  res.json(await db.all('SELECT id, name, color FROM staff WHERE active ORDER BY name'));
+}));
+
+r.post('/login', wrap(auth.login));
+r.post('/logout', wrap(async (req, res) => { await auth.endSession(req, res); res.json({ ok: true }); }));
+r.get('/me', (req, res) => res.json(req.staff || null));
+
+// Everything below needs a signed-in person.
+r.use(auth.requireRole('tech'));
+
+// ---------- Staff (owner and manager) ----------
+
+r.get('/staff', auth.requireRole('manager'), wrap(async (_req, res) => {
+  res.json(await db.all('SELECT id, name, role, color, active, locked_until, created_at FROM staff ORDER BY active DESC, name'));
+}));
+
+r.post('/staff', auth.requireRole('manager'), wrap(async (req, res) => {
+  const { name, role, pin, color } = req.body || {};
+  if (!str(name)) throw new Bad('Type a name.');
+  if (!ROLES.includes(role)) throw new Bad('Pick a job.');
+  if (role === 'owner' && req.staff.role !== 'owner') throw new Bad('Only the owner can add another owner.', 403);
+  if (!auth.validPin(pin)) throw new Bad('PIN must be 4 to 6 numbers.');
+  const s = await db.one(
+    'INSERT INTO staff(name, role, pin_hash, color) VALUES ($1,$2,$3,$4) RETURNING id, name, role, color, active',
+    [str(name, 60), role, auth.hashPin(pin), COLORS.includes(color) ? color : 'c-b']);
+  await log(req.staff.id, 'staff_add', `${s.name} (${s.role})`);
+  res.json(s);
+}));
+
+r.patch('/staff/:id', auth.requireRole('manager'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const cur = await db.one('SELECT * FROM staff WHERE id = $1', [id]);
+  if (!cur) throw new Bad('Not found.', 404);
+  if (cur.role === 'owner' && req.staff.role !== 'owner') throw new Bad('Only the owner can change an owner.', 403);
+  const b = req.body || {};
+  const role = b.role ?? cur.role;
+  if (!ROLES.includes(role)) throw new Bad('Pick a job.');
+  if (role === 'owner' && cur.role !== 'owner' && req.staff.role !== 'owner') throw new Bad('Only the owner can make someone an owner.', 403);
+  const active = b.active ?? cur.active;
+  if ((!active || role !== 'owner') && cur.role === 'owner') {
+    const owners = await db.one("SELECT count(*)::int AS n FROM staff WHERE role='owner' AND active AND id <> $1", [id]);
+    if (owners.n === 0) throw new Bad('There must always be at least one owner.');
+  }
+  let pinHash = cur.pin_hash;
+  if (b.pin) {
+    if (!auth.validPin(b.pin)) throw new Bad('PIN must be 4 to 6 numbers.');
+    pinHash = auth.hashPin(b.pin);
+  }
+  const s = await db.one(
+    `UPDATE staff SET name=$2, role=$3, color=$4, active=$5, pin_hash=$6,
+       failed_pins = CASE WHEN $7 THEN 0 ELSE failed_pins END,
+       locked_until = CASE WHEN $7 THEN NULL ELSE locked_until END
+     WHERE id=$1 RETURNING id, name, role, color, active, locked_until`,
+    [id, str(b.name ?? cur.name, 60) || cur.name, role, COLORS.includes(b.color) ? b.color : cur.color, !!active, pinHash, !!(b.pin || b.unlock)]);
+  if (!active || b.pin) await db.q('DELETE FROM sessions WHERE staff_id = $1', [id]);
+  await log(req.staff.id, 'staff_edit', `${s.name}${b.pin ? ' (new PIN)' : ''}${!active ? ' (turned off)' : ''}`);
+  res.json(s);
+}));
+
+// Anyone can change their own PIN
+r.post('/my-pin', wrap(async (req, res) => {
+  const { old_pin, pin } = req.body || {};
+  const s = await db.one('SELECT pin_hash FROM staff WHERE id = $1', [req.staff.id]);
+  if (!auth.checkPin(old_pin, s.pin_hash)) throw new Bad('Your current PIN is not right.');
+  if (!auth.validPin(pin)) throw new Bad('PIN must be 4 to 6 numbers.');
+  await db.q('UPDATE staff SET pin_hash = $2 WHERE id = $1', [req.staff.id, auth.hashPin(pin)]);
+  await log(req.staff.id, 'pin_change');
+  res.json({ ok: true });
+}));
+
+// ---------- Customers ----------
+
+const agStatus = c => {
+  if (!c.ag_number && !c.ag_expires) return 'none';
+  if (!c.ag_expires) return 'nodate';
+  const today = new Date().toISOString().slice(0, 10);
+  if (c.ag_expires < today) return 'expired';
+  const soon = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  return c.ag_expires <= soon ? 'soon' : 'valid';
+};
+
+const CUST_COLS = `c.id, c.name, c.company, c.email, c.address, c.contact_pref, c.notes, c.ag_number, c.ag_expires,
+  c.ag_doc_type, (c.ag_doc IS NOT NULL) AS has_ag_doc, c.flyntlok_id, c.created_at, c.updated_at,
+  COALESCE((SELECT json_agg(json_build_object('phone', p.phone, 'label', p.label) ORDER BY p.position)
+            FROM customer_phones p WHERE p.customer_id = c.id), '[]') AS phones`;
+
+const withAg = c => (c ? { ...c, ag_status: agStatus(c) } : c);
+
+r.get('/customers', wrap(async (req, res) => {
+  const qs = str(req.query.q, 100);
+  const digits = qs.replace(/\D/g, '');
+  let rows;
+  if (!qs) {
+    rows = await db.all(`SELECT ${CUST_COLS} FROM customers c ORDER BY c.updated_at DESC LIMIT 50`);
+  } else {
+    rows = await db.all(
+      `SELECT ${CUST_COLS} FROM customers c
+       WHERE c.name ILIKE $1 OR c.company ILIKE $1 OR c.email ILIKE $1
+          OR ($2 <> '' AND length($2) >= 3 AND EXISTS (SELECT 1 FROM customer_phones p WHERE p.customer_id = c.id AND p.phone LIKE '%' || $2 || '%'))
+          OR EXISTS (SELECT 1 FROM units u WHERE u.customer_id = c.id AND u.serial ILIKE $1)
+       ORDER BY (c.name ILIKE $3) DESC, c.name LIMIT 50`,
+      [`%${qs}%`, digits, `${qs}%`]);
+  }
+  res.json(rows.map(withAg));
+}));
+
+r.get('/customers/:id', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const c = await db.one(`SELECT ${CUST_COLS} FROM customers c WHERE c.id = $1`, [id]);
+  if (!c) throw new Bad('Customer not found.', 404);
+  const units = await db.all('SELECT * FROM units WHERE customer_id = $1 ORDER BY created_at DESC', [id]);
+  const repairs = await db.all(
+    `SELECT w.id, w.number, w.tag, w.status, w.unit_text, w.problem, w.created_at, w.closed_at
+     FROM work_orders w WHERE w.customer_id = $1 ORDER BY w.created_at DESC LIMIT 100`, [id]);
+  const claims = await db.all(
+    'SELECT id, number, brand, model, status, amount, created_at FROM warranty_claims WHERE customer_id = $1 ORDER BY created_at DESC', [id]);
+  res.json({ ...withAg(c), units, repairs, claims });
+}));
+
+function cleanPhones(list) {
+  const out = [];
+  for (const p of Array.isArray(list) ? list : []) {
+    const phone = fl.phone10(p && p.phone);
+    if (!phone) { if (p && str(p.phone)) throw new Bad(`"${str(p.phone)}" is not a 10-digit phone number.`); continue; }
+    if (out.some(x => x.phone === phone)) continue;
+    out.push({ phone, label: str(p.label, 20) || 'Cell' });
+  }
+  if (out.length > 3) throw new Bad('Up to 3 phone numbers per customer.');
+  return out;
+}
+
+async function savePhones(c, customerId, phones) {
+  for (const p of phones) {
+    const taken = (await c.query(
+      `SELECT cu.id, cu.name FROM customer_phones p JOIN customers cu ON cu.id = p.customer_id
+       WHERE p.phone = $1 AND p.customer_id <> $2`, [p.phone, customerId])).rows[0];
+    if (taken) throw new Bad(`${fmtPhone(p.phone)} already belongs to ${taken.name}. One number can only be on one customer.`, 409);
+  }
+  await c.query('DELETE FROM customer_phones WHERE customer_id = $1', [customerId]);
+  for (const [i, p] of phones.entries()) {
+    await c.query('INSERT INTO customer_phones(customer_id, phone, label, position) VALUES ($1,$2,$3,$4)', [customerId, p.phone, p.label, i + 1]);
+  }
+}
+const fmtPhone = p => `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}`;
+
+function custFields(b, cur = {}) {
+  const pick = (k, max) => (b[k] !== undefined ? str(b[k], max) : cur[k] ?? '');
+  const contact = b.contact_pref ?? cur.contact_pref ?? 'text';
+  if (!CONTACT.includes(contact)) throw new Bad('Pick how they want to hear from us.');
+  const f = {
+    name: pick('name', 120), company: pick('company', 120), email: pick('email', 200),
+    address: pick('address', 300), notes: pick('notes', 4000), contact_pref: contact,
+    ag_number: pick('ag_number', 60),
+    ag_expires: b.ag_expires !== undefined ? dateOrNull(b.ag_expires) : cur.ag_expires ?? null
+  };
+  if (!f.name) throw new Bad('Type the customer name.');
+  if (f.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email)) throw new Bad('That email address does not look right.');
+  if ((contact === 'email' || contact === 'both') && !f.email) throw new Bad('Add an email address, or pick text or call.');
+  return f;
+}
+
+r.post('/customers', auth.requireRole('counter'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const f = custFields(b);
+  const phones = cleanPhones(b.phones);
+  if (!phones.length) throw new Bad('Add at least one phone number. It is the account number.');
+  if ((f.contact_pref === 'text' || f.contact_pref === 'both' || f.contact_pref === 'call') && !phones.length) throw new Bad('Add a phone number.');
+  const id = await db.tx(async c => {
+    const row = (await c.query(
+      `INSERT INTO customers(name, company, email, address, notes, contact_pref, ag_number, ag_expires)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [f.name, f.company, f.email, f.address, f.notes, f.contact_pref, f.ag_number, f.ag_expires])).rows[0];
+    await savePhones(c, row.id, phones);
+    return row.id;
+  });
+  await log(req.staff.id, 'customer_add', `${id} ${f.name}`);
+  res.json(withAg(await db.one(`SELECT ${CUST_COLS} FROM customers c WHERE c.id = $1`, [id])));
+}));
+
+r.patch('/customers/:id', auth.requireRole('counter'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const cur = await db.one('SELECT * FROM customers WHERE id = $1', [id]);
+  if (!cur) throw new Bad('Customer not found.', 404);
+  const b = req.body || {};
+  const f = custFields(b, cur);
+  await db.tx(async c => {
+    await c.query(
+      `UPDATE customers SET name=$2, company=$3, email=$4, address=$5, notes=$6, contact_pref=$7,
+         ag_number=$8, ag_expires=$9, updated_at=now() WHERE id=$1`,
+      [id, f.name, f.company, f.email, f.address, f.notes, f.contact_pref, f.ag_number, f.ag_expires]);
+    if (b.phones !== undefined) {
+      const phones = cleanPhones(b.phones);
+      if (!phones.length) throw new Bad('Keep at least one phone number. It is the account number.');
+      await savePhones(c, id, phones);
+    }
+  });
+  await log(req.staff.id, 'customer_edit', `${id} ${f.name}`);
+  res.json(withAg(await db.one(`SELECT ${CUST_COLS} FROM customers c WHERE c.id = $1`, [id])));
+}));
+
+// Ag/Timber card picture or PDF. Body: { data: base64, type: 'image/jpeg' | 'image/png' | 'application/pdf' }
+const DOC_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+r.put('/customers/:id/ag-doc', auth.requireRole('counter'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const { data, type } = req.body || {};
+  if (!DOC_TYPES.includes(type)) throw new Bad('Use a photo (JPEG or PNG) or a PDF.');
+  const buf = Buffer.from(String(data || ''), 'base64');
+  if (!buf.length) throw new Bad('The file was empty.');
+  if (buf.length > 5 * 1024 * 1024) throw new Bad('That file is over 5 MB. Take the photo again or use a smaller PDF.');
+  const ok = await db.one('UPDATE customers SET ag_doc=$2, ag_doc_type=$3, updated_at=now() WHERE id=$1 RETURNING id', [id, buf, type]);
+  if (!ok) throw new Bad('Customer not found.', 404);
+  await log(req.staff.id, 'ag_doc', String(id));
+  res.json({ ok: true });
+}));
+
+r.delete('/customers/:id/ag-doc', auth.requireRole('counter'), wrap(async (req, res) => {
+  await db.q("UPDATE customers SET ag_doc=NULL, ag_doc_type='', updated_at=now() WHERE id=$1", [Number(req.params.id)]);
+  res.json({ ok: true });
+}));
+
+r.get('/customers/:id/ag-doc', wrap(async (req, res) => {
+  const c = await db.one('SELECT ag_doc, ag_doc_type, name FROM customers WHERE id = $1', [Number(req.params.id)]);
+  if (!c || !c.ag_doc) throw new Bad('No card on file.', 404);
+  res.setHeader('Content-Type', c.ag_doc_type);
+  res.setHeader('Cache-Control', 'private, no-store');
+  const ext = c.ag_doc_type === 'application/pdf' ? 'pdf' : c.ag_doc_type.split('/')[1];
+  const disp = req.query.download ? 'attachment' : 'inline';
+  res.setHeader('Content-Disposition', `${disp}; filename="ag-timber-${String(c.name).replace(/[^a-z0-9]+/gi, '-')}.${ext}"`);
+  res.send(c.ag_doc);
+}));
+
+// ---------- Equipment (units) ----------
+
+function unitFields(b, cur = {}) {
+  const pick = (k, max) => (b[k] !== undefined ? str(b[k], max) : cur[k] ?? '');
+  return {
+    brand: pick('brand', 60), model: pick('model', 120), description: pick('description', 200),
+    serial: pick('serial', 80), notes: pick('notes', 2000),
+    purchased_on: b.purchased_on !== undefined ? dateOrNull(b.purchased_on) : cur.purchased_on ?? null,
+    warranty_until: b.warranty_until !== undefined ? dateOrNull(b.warranty_until) : cur.warranty_until ?? null
+  };
+}
+
+r.post('/units', auth.requireRole('tech'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const cid = Number(b.customer_id);
+  if (!(await db.one('SELECT id FROM customers WHERE id=$1', [cid]))) throw new Bad('Pick a customer.');
+  const f = unitFields(b);
+  if (!f.model && !f.description && !f.serial) throw new Bad('Type the model, a description or the serial number.');
+  const u = await db.one(
+    `INSERT INTO units(customer_id, brand, model, description, serial, purchased_on, warranty_until, notes)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+    [cid, f.brand, f.model, f.description, f.serial, f.purchased_on, f.warranty_until, f.notes]);
+  await log(req.staff.id, 'unit_add', `${u.id} ${f.serial}`);
+  res.json(u);
+}));
+
+r.patch('/units/:id', auth.requireRole('tech'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const cur = await db.one('SELECT * FROM units WHERE id=$1', [id]);
+  if (!cur) throw new Bad('Not found.', 404);
+  const f = unitFields(req.body || {}, cur);
+  const u = await db.one(
+    `UPDATE units SET brand=$2, model=$3, description=$4, serial=$5, purchased_on=$6, warranty_until=$7, notes=$8
+     WHERE id=$1 RETURNING *`,
+    [id, f.brand, f.model, f.description, f.serial, f.purchased_on, f.warranty_until, f.notes]);
+  await log(req.staff.id, 'unit_edit', String(id));
+  res.json(u);
+}));
+
+// ---------- Repairs (work orders) ----------
+
+const WO_COLS = `w.*, c.name AS customer_name, c.contact_pref,
+  (SELECT p.phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY p.position LIMIT 1) AS customer_phone,
+  t.name AS tech_name, t.color AS tech_color,
+  u.brand AS unit_brand, u.model AS unit_model, u.warranty_until,
+  (SELECT count(*)::int FROM warranty_claims k WHERE k.wo_id = w.id) AS claim_count`;
+const WO_FROM = `FROM work_orders w JOIN customers c ON c.id = w.customer_id
+  LEFT JOIN staff t ON t.id = w.tech_id LEFT JOIN units u ON u.id = w.unit_id`;
+
+r.get('/work-orders', wrap(async (req, res) => {
+  const which = req.query.which || 'open';
+  let where = "w.status NOT IN ('picked_up','cancelled')";
+  if (which === 'closed') where = "w.status IN ('picked_up','cancelled') AND w.closed_at > now() - interval '60 days'";
+  if (which === 'tag') where = 'w.tag = ' + (Number(req.query.tag) || -1);
+  res.json(await db.all(`SELECT ${WO_COLS} ${WO_FROM} WHERE ${where} ORDER BY w.created_at ${which === 'open' ? 'ASC' : 'DESC'} LIMIT 500`));
+}));
+
+r.get('/work-orders/:id', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const w = await db.one(`SELECT ${WO_COLS} ${WO_FROM} WHERE w.id = $1`, [id]);
+  if (!w) throw new Bad('Repair not found.', 404);
+  w.lines = await db.all('SELECT * FROM wo_lines WHERE wo_id = $1 ORDER BY id', [id]);
+  w.events = await db.all(
+    `SELECT e.*, s.name AS staff_name FROM wo_events e LEFT JOIN staff s ON s.id = e.staff_id
+     WHERE e.wo_id = $1 ORDER BY e.created_at DESC, e.id DESC`, [id]);
+  w.claims = await db.all('SELECT id, number, status FROM warranty_claims WHERE wo_id = $1', [id]);
+  res.json(w);
+}));
+
+async function tagRange() {
+  const s = await db.one("SELECT value FROM settings WHERE key='tags'");
+  return s ? s.value : { min: 1000, max: 9999 };
+}
+
+// Suggests the lowest tag number that isn't on an open repair
+r.get('/tags/free', wrap(async (_req, res) => {
+  const { min, max } = await tagRange();
+  const row = await db.one(
+    `SELECT g AS tag FROM generate_series($1::int, $2::int) g
+     WHERE NOT EXISTS (SELECT 1 FROM work_orders w WHERE w.tag = g AND w.status NOT IN ('picked_up','cancelled'))
+     ORDER BY g LIMIT 1`, [min, max]);
+  const open = await db.one("SELECT count(*)::int AS n FROM work_orders WHERE status NOT IN ('picked_up','cancelled')");
+  res.json({ tag: row ? row.tag : null, min, max, in_use: open.n });
+}));
+
+r.get('/tags/:tag', wrap(async (req, res) => {
+  const w = await db.one(
+    `SELECT w.id, w.number, c.name AS customer_name FROM work_orders w JOIN customers c ON c.id = w.customer_id
+     WHERE w.tag = $1 AND w.status NOT IN ('picked_up','cancelled')`, [Number(req.params.tag)]);
+  res.json({ free: !w, repair: w });
+}));
+
+async function checkTag(tag, exceptId = 0) {
+  const { min, max } = await tagRange();
+  if (!Number.isInteger(tag) || tag < min || tag > max) throw new Bad(`Tag number must be ${min} to ${max}.`);
+  const w = await db.one(
+    `SELECT w.number, c.name FROM work_orders w JOIN customers c ON c.id = w.customer_id
+     WHERE w.tag = $1 AND w.status NOT IN ('picked_up','cancelled') AND w.id <> $2`, [tag, exceptId]);
+  if (w) throw new Bad(`Tag ${tag} is already on ${w.name}'s repair #${w.number}. Use another tag.`, 409);
+}
+
+const STATUS_NAMES = {
+  checked_in: 'Checked in', diagnosing: 'Diagnosing', waiting_parts: 'Waiting on parts',
+  in_repair: 'In repair', ready: 'Ready for pickup', picked_up: 'Picked up', cancelled: 'Cancelled'
+};
+
+r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const cid = Number(b.customer_id);
+  if (!(await db.one('SELECT id FROM customers WHERE id=$1', [cid]))) throw new Bad('Pick a customer.');
+  const tag = Number(b.tag);
+  await checkTag(tag);
+  let unitId = b.unit_id ? Number(b.unit_id) : null;
+  let unitText = str(b.unit_text, 200);
+  let serial = str(b.serial, 80);
+  if (unitId) {
+    const u = await db.one('SELECT * FROM units WHERE id=$1 AND customer_id=$2', [unitId, cid]);
+    if (!u) throw new Bad('That machine is not on this customer.');
+    unitText = unitText || [u.brand, u.model || u.description].filter(Boolean).join(' ');
+    serial = serial || u.serial;
+  } else if (b.save_unit && (unitText || serial)) {
+    const u = await db.one('INSERT INTO units(customer_id, brand, model, serial) VALUES ($1,$2,$3,$4) RETURNING id',
+      [cid, str(b.brand, 60), unitText, serial]);
+    unitId = u.id;
+  }
+  if (!unitText && !serial) throw new Bad('What machine is it? Type the model or pick one.');
+  const techId = b.tech_id ? Number(b.tech_id) : null;
+  let w;
+  try {
+    w = await db.one(
+      `INSERT INTO work_orders(tag, customer_id, unit_id, unit_text, serial, problem, tech_id, promised_on, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, number, tag`,
+      [tag, cid, unitId, unitText, serial, str(b.problem, 4000), techId, dateOrNull(b.promised_on), req.staff.id]);
+  } catch (e) {
+    if (e.code === '23505') throw new Bad(`Tag ${tag} was just used on another repair. Pick another tag.`, 409);
+    throw e;
+  }
+  await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status','Checked in')", [w.id, req.staff.id]);
+  await log(req.staff.id, 'wo_add', `#${w.number} tag ${tag}`);
+  res.json(w);
+}));
+
+r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const cur = await db.one('SELECT * FROM work_orders WHERE id=$1', [id]);
+  if (!cur) throw new Bad('Repair not found.', 404);
+  const b = req.body || {};
+  const status = b.status ?? cur.status;
+  if (!STATUSES.includes(status)) throw new Bad('Unknown status.');
+  const closed = ['picked_up', 'cancelled'];
+  if (closed.includes(cur.status) && !closed.includes(status)) {
+    // Reopening: the tag may be on another repair by now
+    await checkTag(cur.tag, id);
+  }
+  if (status === 'cancelled' && cur.status !== 'cancelled' && !['manager', 'owner', 'counter'].includes(req.staff.role)) {
+    throw new Bad('Ask the counter or a manager to cancel a repair.', 403);
+  }
+  const tag = b.tag !== undefined ? Number(b.tag) : cur.tag;
+  if (tag !== cur.tag && !closed.includes(status)) await checkTag(tag, id);
+  const f = {
+    tag,
+    unit_text: b.unit_text !== undefined ? str(b.unit_text, 200) : cur.unit_text,
+    serial: b.serial !== undefined ? str(b.serial, 80) : cur.serial,
+    problem: b.problem !== undefined ? str(b.problem, 4000) : cur.problem,
+    tech_id: b.tech_id !== undefined ? (b.tech_id ? Number(b.tech_id) : null) : cur.tech_id,
+    promised_on: b.promised_on !== undefined ? dateOrNull(b.promised_on) : cur.promised_on,
+    estimate: b.estimate !== undefined ? numOrNull(b.estimate) : cur.estimate,
+    labor_hours: b.labor_hours !== undefined ? Number(b.labor_hours) || 0 : cur.labor_hours
+  };
+  let w;
+  try {
+    w = await db.one(
+      `UPDATE work_orders SET status=$2, tag=$3, unit_text=$4, serial=$5, problem=$6, tech_id=$7, promised_on=$8,
+         estimate=$9, labor_hours=$10, updated_at=now(),
+         closed_at = CASE WHEN $2 IN ('picked_up','cancelled') THEN COALESCE(closed_at, now()) ELSE NULL END
+       WHERE id=$1 RETURNING id, number, status, tag`,
+      [id, status, f.tag, f.unit_text, f.serial, f.problem, f.tech_id, f.promised_on, f.estimate, f.labor_hours]);
+  } catch (e) {
+    if (e.code === '23505') throw new Bad(`Tag ${f.tag} is on another open repair.`, 409);
+    throw e;
+  }
+  if (status !== cur.status) {
+    await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",
+      [id, req.staff.id, STATUS_NAMES[status] + (status === 'picked_up' ? ` (tag ${cur.tag} is free again)` : '')]);
+  }
+  if (f.tech_id !== cur.tech_id) {
+    const t = f.tech_id ? await db.one('SELECT name FROM staff WHERE id=$1', [f.tech_id]) : null;
+    await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'tech',$3)",
+      [id, req.staff.id, t ? `Assigned to ${t.name}` : 'Tech removed']);
+  }
+  res.json(w);
+}));
+
+r.post('/work-orders/:id/notes', auth.requireRole('tech'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const text = str((req.body || {}).text, 4000);
+  if (!text) throw new Bad('Type a note.');
+  if (!(await db.one('SELECT id FROM work_orders WHERE id=$1', [id]))) throw new Bad('Repair not found.', 404);
+  await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)", [id, req.staff.id, text]);
+  await db.q('UPDATE work_orders SET updated_at=now() WHERE id=$1', [id]);
+  res.json({ ok: true });
+}));
+
+r.post('/work-orders/:id/lines', auth.requireRole('tech'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const b = req.body || {};
+  if (!(await db.one('SELECT id FROM work_orders WHERE id=$1', [id]))) throw new Bad('Repair not found.', 404);
+  const kind = ['part', 'labor', 'service'].includes(b.kind) ? b.kind : 'part';
+  const desc = str(b.description, 300);
+  if (!desc && !str(b.part_no)) throw new Bad('Type the part number or a description.');
+  const l = await db.one(
+    `INSERT INTO wo_lines(wo_id, kind, part_no, description, qty, price, warranty) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [id, kind, str(b.part_no, 60), desc, Number(b.qty) || 1, Number(b.price) || 0, !!b.warranty]);
+  await db.q('UPDATE work_orders SET updated_at=now() WHERE id=$1', [id]);
+  res.json(l);
+}));
+
+r.patch('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {
+  const b = req.body || {};
+  const l = await db.one(
+    'UPDATE wo_lines SET warranty = COALESCE($2, warranty), qty = COALESCE($3, qty), price = COALESCE($4, price) WHERE id=$1 RETURNING *',
+    [Number(req.params.id), b.warranty === undefined ? null : !!b.warranty, numOrNull(b.qty), numOrNull(b.price)]);
+  if (!l) throw new Bad('Not found.', 404);
+  res.json(l);
+}));
+
+r.delete('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {
+  await db.q('DELETE FROM wo_lines WHERE id=$1', [Number(req.params.id)]);
+  res.json({ ok: true });
+}));
+
+// ---------- Warranty claims ----------
+
+const CLAIM_COLS = `k.*, c.name AS customer_name, w.number AS wo_number, w.tag AS wo_tag`;
+const CLAIM_FROM = `FROM warranty_claims k LEFT JOIN customers c ON c.id = k.customer_id LEFT JOIN work_orders w ON w.id = k.wo_id`;
+
+r.get('/claims', wrap(async (req, res) => {
+  const st = req.query.status;
+  const rows = CLAIM_STATUSES.includes(st)
+    ? await db.all(`SELECT ${CLAIM_COLS} ${CLAIM_FROM} WHERE k.status = $1 ORDER BY k.created_at DESC LIMIT 500`, [st])
+    : await db.all(`SELECT ${CLAIM_COLS} ${CLAIM_FROM} ORDER BY (k.status IN ('draft','submitted')) DESC, k.created_at DESC LIMIT 500`);
+  res.json(rows);
+}));
+
+r.get('/claims/:id', wrap(async (req, res) => {
+  const k = await db.one(`SELECT ${CLAIM_COLS} ${CLAIM_FROM} WHERE k.id = $1`, [Number(req.params.id)]);
+  if (!k) throw new Bad('Claim not found.', 404);
+  res.json(k);
+}));
+
+function claimFields(b, cur = {}) {
+  const pick = (k, max) => (b[k] !== undefined ? str(b[k], max) : cur[k] ?? '');
+  const d = k => (b[k] !== undefined ? dateOrNull(b[k]) : cur[k] ?? null);
+  const n = (k, dflt) => (b[k] !== undefined ? numOrNull(b[k]) ?? dflt : cur[k] ?? dflt);
+  const status = b.status ?? cur.status ?? 'draft';
+  if (!CLAIM_STATUSES.includes(status)) throw new Bad('Unknown claim status.');
+  return {
+    brand: pick('brand', 60), model: pick('model', 120), serial: pick('serial', 80),
+    purchased_on: d('purchased_on'), failed_on: d('failed_on'),
+    complaint: pick('complaint', 4000), cause: pick('cause', 4000), correction: pick('correction', 4000),
+    parts: pick('parts', 4000), labor_hours: n('labor_hours', 0), amount: n('amount', 0),
+    status, claim_ref: pick('claim_ref', 80), submitted_on: d('submitted_on'), paid_on: d('paid_on'),
+    paid_amount: b.paid_amount !== undefined ? numOrNull(b.paid_amount) : cur.paid_amount ?? null,
+    notes: pick('notes', 4000)
+  };
+}
+
+// Start a claim, filled in from a repair when wo_id is given
+r.post('/claims', auth.requireRole('tech'), wrap(async (req, res) => {
+  const b = req.body || {};
+  let pre = {};
+  let woId = null, custId = b.customer_id ? Number(b.customer_id) : null, unitId = null;
+  if (b.wo_id) {
+    const w = await db.one(`SELECT ${WO_COLS} ${WO_FROM} WHERE w.id=$1`, [Number(b.wo_id)]);
+    if (!w) throw new Bad('Repair not found.', 404);
+    woId = w.id; custId = w.customer_id; unitId = w.unit_id;
+    const u = w.unit_id ? await db.one('SELECT * FROM units WHERE id=$1', [w.unit_id]) : null;
+    const lines = await db.all("SELECT * FROM wo_lines WHERE wo_id=$1 AND warranty ORDER BY id", [w.id]);
+    const parts = lines.filter(l => l.kind === 'part');
+    const rate = (await db.one("SELECT value FROM settings WHERE key='warranty_labor_rate'"))?.value || 0;
+    const hours = lines.filter(l => l.kind === 'labor').reduce((s, l) => s + Number(l.qty), 0);
+    pre = {
+      brand: u?.brand || '', model: u?.model || w.unit_text, serial: w.serial || u?.serial || '',
+      purchased_on: u?.purchased_on || null, complaint: w.problem,
+      parts: parts.map(l => `${l.part_no ? l.part_no + ' ' : ''}${l.description} x${l.qty}`).join('\n'),
+      labor_hours: hours,
+      amount: Math.round((parts.reduce((s, l) => s + l.qty * l.price, 0) + hours * Number(rate)) * 100) / 100
+    };
+  }
+  const f = claimFields({ ...pre, ...b });
+  const k = await db.one(
+    `INSERT INTO warranty_claims(wo_id, customer_id, unit_id, brand, model, serial, purchased_on, failed_on, complaint, cause,
+       correction, parts, labor_hours, amount, status, claim_ref, submitted_on, paid_on, paid_amount, notes, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id, number`,
+    [woId, custId, unitId, f.brand, f.model, f.serial, f.purchased_on, f.failed_on, f.complaint, f.cause, f.correction,
+      f.parts, f.labor_hours, f.amount, f.status, f.claim_ref, f.submitted_on, f.paid_on, f.paid_amount, f.notes, req.staff.id]);
+  if (woId) await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)", [woId, req.staff.id, `Warranty claim W-${k.number} started`]);
+  await log(req.staff.id, 'claim_add', `W-${k.number}`);
+  res.json(k);
+}));
+
+r.patch('/claims/:id', auth.requireRole('tech'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const cur = await db.one('SELECT * FROM warranty_claims WHERE id=$1', [id]);
+  if (!cur) throw new Bad('Claim not found.', 404);
+  const b = { ...(req.body || {}) };
+  const today = new Date().toISOString().slice(0, 10);
+  if (b.status === 'submitted' && !cur.submitted_on && b.submitted_on === undefined) b.submitted_on = today;
+  if (b.status === 'paid' && !cur.paid_on && b.paid_on === undefined) b.paid_on = today;
+  const f = claimFields(b, cur);
+  const k = await db.one(
+    `UPDATE warranty_claims SET brand=$2, model=$3, serial=$4, purchased_on=$5, failed_on=$6, complaint=$7, cause=$8,
+       correction=$9, parts=$10, labor_hours=$11, amount=$12, status=$13, claim_ref=$14, submitted_on=$15, paid_on=$16,
+       paid_amount=$17, notes=$18, updated_at=now() WHERE id=$1 RETURNING id, number, status`,
+    [id, f.brand, f.model, f.serial, f.purchased_on, f.failed_on, f.complaint, f.cause, f.correction, f.parts,
+      f.labor_hours, f.amount, f.status, f.claim_ref, f.submitted_on, f.paid_on, f.paid_amount, f.notes]);
+  if (f.status !== cur.status && cur.wo_id) {
+    await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)",
+      [cur.wo_id, req.staff.id, `Warranty claim W-${k.number}: ${{ draft: 'to submit', submitted: 'submitted', paid: 'paid', denied: 'denied' }[f.status]}`]);
+  }
+  await log(req.staff.id, 'claim_edit', `W-${k.number} ${f.status}`);
+  res.json(k);
+}));
+
+// ---------- Settings ----------
+
+r.get('/settings', wrap(async (_req, res) => {
+  const rows = await db.all('SELECT key, value FROM settings');
+  res.json(Object.fromEntries(rows.map(x => [x.key, x.value])));
+}));
+
+const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes'];
+r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
+  const b = req.body || {};
+  for (const key of Object.keys(b)) {
+    if (!SETTING_KEYS.includes(key)) throw new Bad(`Unknown setting ${key}.`);
+    let v = b[key];
+    if (key === 'tags') {
+      const min = Number(v.min), max = Number(v.max);
+      if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max > 9999 || min >= max) throw new Bad('Tag numbers must be 0 to 9999, lowest first.');
+      v = { min, max };
+    }
+    if (key === 'report_emails') {
+      v = (Array.isArray(v) ? v : []).map(e => str(e, 200)).filter(Boolean);
+      if (v.some(e => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))) throw new Bad('One of the email addresses does not look right.');
+    }
+    if (key === 'warranty_sites') {
+      v = Object.fromEntries(Object.entries(v || {}).map(([k2, u]) => [str(k2, 40), str(u, 300)]).filter(([k2]) => k2));
+      for (const u of Object.values(v)) if (u && !/^https:\/\//i.test(u)) throw new Bad('Website addresses must start with https://');
+    }
+    if (key === 'warranty_labor_rate' || key === 'idle_lock_minutes') v = Math.max(0, Number(v) || 0);
+    await db.q('INSERT INTO settings(key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify(v)]);
+  }
+  await log(req.staff.id, 'settings', Object.keys(b).join(', '));
+  const rows = await db.all('SELECT key, value FROM settings');
+  res.json(Object.fromEntries(rows.map(x => [x.key, x.value])));
+}));
+
+// ---------- Flyntlok import (owner and manager) ----------
+
+r.post('/import/customers', auth.requireRole('manager'), express.json({ limit: '30mb' }), wrap(async (req, res) => {
+  const { csv, commit } = req.body || {};
+  const parsed = fl.customersFrom(csv);
+  if (!parsed.mapped.includes('name') && !parsed.mapped.includes('first') && !parsed.mapped.includes('company')) {
+    throw new Bad('Could not find a name column. The first row of the file should be the column names.');
+  }
+  const result = { columns_found: parsed.mapped, headers: parsed.headers, rows: parsed.customers.length, problems: parsed.problems.slice(0, 200), added: 0, updated: 0, skipped: 0 };
+  // Look for phone numbers that would land on two customers
+  const seen = new Map();
+  for (const c of parsed.customers) {
+    c.phones = c.phones.filter(p => {
+      if (seen.has(p)) { result.problems.push({ line: c.line, problem: `${fmtPhone(p)} is also on line ${seen.get(p)}; left off this one` }); return false; }
+      seen.set(p, c.line); return true;
+    }).slice(0, 3);
+  }
+  result.sample = parsed.customers.slice(0, 5);
+  if (!commit) return res.json(result);
+  await db.tx(async c => {
+    for (const cu of parsed.customers) {
+      let id = null;
+      if (cu.flyntlok_id) id = (await c.query('SELECT id FROM customers WHERE flyntlok_id=$1', [cu.flyntlok_id])).rows[0]?.id;
+      if (!id && cu.phones.length) id = (await c.query('SELECT customer_id AS id FROM customer_phones WHERE phone = ANY($1) LIMIT 1', [cu.phones])).rows[0]?.id;
+      const contact = cu.phones.length ? 'text' : cu.email ? 'email' : 'call';
+      if (id) {
+        await c.query(
+          `UPDATE customers SET name=$2, company=COALESCE(NULLIF($3,''),company), email=COALESCE(NULLIF($4,''),email),
+             address=COALESCE(NULLIF($5,''),address), ag_number=COALESCE(NULLIF($6,''),ag_number), ag_expires=COALESCE($7,ag_expires),
+             flyntlok_id=COALESCE(flyntlok_id,$8), updated_at=now() WHERE id=$1`,
+          [id, cu.name, cu.company, cu.email, cu.address, cu.ag_number, cu.ag_expires, cu.flyntlok_id]);
+        result.updated++;
+      } else {
+        id = (await c.query(
+          `INSERT INTO customers(name, company, email, address, notes, contact_pref, ag_number, ag_expires, flyntlok_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+          [cu.name, cu.company, cu.email, cu.address, cu.notes, contact, cu.ag_number, cu.ag_expires, cu.flyntlok_id])).rows[0].id;
+        result.added++;
+      }
+      const have = (await c.query('SELECT phone, customer_id FROM customer_phones WHERE phone = ANY($1)', [cu.phones])).rows;
+      let count = Number((await c.query('SELECT count(*) FROM customer_phones WHERE customer_id=$1', [id])).rows[0].count);
+      for (const p of cu.phones) {
+        const h = have.find(x => x.phone === p);
+        if (h) { if (h.customer_id !== id) result.problems.push({ line: cu.line, problem: `${fmtPhone(p)} is already on another customer; left off` }); continue; }
+        if (count >= 3) break;
+        await c.query('INSERT INTO customer_phones(customer_id, phone, label, position) VALUES ($1,$2,$3,$4)', [id, p, count === 0 ? 'Cell' : 'Other', count + 1]);
+        count++;
+      }
+    }
+  });
+  await log(req.staff.id, 'import_customers', `${result.added} added, ${result.updated} updated`);
+  res.json(result);
+}));
+
+r.post('/import/units', auth.requireRole('manager'), express.json({ limit: '30mb' }), wrap(async (req, res) => {
+  const { csv, commit } = req.body || {};
+  const parsed = fl.unitsFrom(csv);
+  const result = { columns_found: parsed.mapped, headers: parsed.headers, rows: parsed.units.length, problems: parsed.problems.slice(0, 200), added: 0, updated: 0, skipped: 0, sample: parsed.units.slice(0, 5) };
+  if (!parsed.mapped.includes('customer_id') && !parsed.mapped.includes('phone')) {
+    throw new Bad('Could not find a customer number or phone column to match each machine to its owner.');
+  }
+  if (!commit) return res.json(result);
+  await db.tx(async c => {
+    for (const u of parsed.units) {
+      let cid = null;
+      if (u.customer_ref) cid = (await c.query('SELECT id FROM customers WHERE flyntlok_id=$1', [u.customer_ref])).rows[0]?.id;
+      if (!cid && u.phone) cid = (await c.query('SELECT customer_id AS id FROM customer_phones WHERE phone=$1', [u.phone])).rows[0]?.id;
+      if (!cid) { result.skipped++; result.problems.push({ line: u.line, problem: 'No matching customer; import customers first' }); continue; }
+      let id = null;
+      if (u.flyntlok_id) id = (await c.query('SELECT id FROM units WHERE flyntlok_id=$1', [u.flyntlok_id])).rows[0]?.id;
+      if (!id && u.serial) id = (await c.query('SELECT id FROM units WHERE customer_id=$1 AND lower(serial)=lower($2)', [cid, u.serial])).rows[0]?.id;
+      if (id) {
+        await c.query(
+          `UPDATE units SET customer_id=$2, brand=COALESCE(NULLIF($3,''),brand), model=COALESCE(NULLIF($4,''),model),
+             description=COALESCE(NULLIF($5,''),description), serial=COALESCE(NULLIF($6,''),serial),
+             purchased_on=COALESCE($7,purchased_on), warranty_until=COALESCE($8,warranty_until), flyntlok_id=COALESCE(flyntlok_id,$9)
+           WHERE id=$1`,
+          [id, cid, u.brand, u.model, u.description, u.serial, u.purchased_on, u.warranty_until, u.flyntlok_id]);
+        result.updated++;
+      } else {
+        await c.query(
+          `INSERT INTO units(customer_id, brand, model, description, serial, purchased_on, warranty_until, flyntlok_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [cid, u.brand, u.model, u.description, u.serial, u.purchased_on, u.warranty_until, u.flyntlok_id]);
+        result.added++;
+      }
+    }
+  });
+  result.problems = result.problems.slice(0, 300);
+  await log(req.staff.id, 'import_units', `${result.added} added, ${result.updated} updated, ${result.skipped} skipped`);
+  res.json(result);
+}));
+
+// ---------- Owner: full download of the data (a backup you keep) ----------
+
+r.get('/export', auth.requireRole('owner'), wrap(async (req, res) => {
+  const out = {
+    exported_at: new Date().toISOString(),
+    customers: await db.all('SELECT id, name, company, email, address, contact_pref, notes, ag_number, ag_expires, flyntlok_id, created_at FROM customers ORDER BY id'),
+    phones: await db.all('SELECT customer_id, phone, label, position FROM customer_phones ORDER BY customer_id, position'),
+    units: await db.all('SELECT * FROM units ORDER BY id'),
+    work_orders: await db.all('SELECT * FROM work_orders ORDER BY id'),
+    wo_lines: await db.all('SELECT * FROM wo_lines ORDER BY id'),
+    wo_events: await db.all('SELECT * FROM wo_events ORDER BY id'),
+    warranty_claims: await db.all('SELECT * FROM warranty_claims ORDER BY id'),
+    settings: await db.all('SELECT * FROM settings')
+  };
+  await log(req.staff.id, 'export');
+  res.setHeader('Content-Disposition', `attachment; filename="brenham-repair-backup-${out.exported_at.slice(0, 10)}.json"`);
+  res.json(out);
+}));
+
+r.get('/audit', auth.requireRole('manager'), wrap(async (_req, res) => {
+  res.json(await db.all(
+    `SELECT a.*, s.name AS staff_name FROM audit_log a LEFT JOIN staff s ON s.id = a.staff_id ORDER BY a.at DESC LIMIT 300`));
+}));
+
+// Errors: friendly message for expected problems, plain "something went wrong" otherwise
+r.use((err, _req, res, _next) => {
+  if (err instanceof Bad) return res.status(err.status).json({ error: err.message });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That file is too big.' });
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong. Try again; if it keeps happening, tell the manager.' });
+});
+
+module.exports = r;

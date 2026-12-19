@@ -1,0 +1,50 @@
+/* Additions for the live app (app.css is the look from the prototype) */
+.top{padding-bottom:12px}
+.who{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.who .pill{font-size:15px}
+.who button{min-height:44px;background:#2a2a2a;color:#fff;border-color:#444}
+.login{max-width:720px;margin:0 auto;padding:30px 16px 60px;text-align:center}
+.login .logo{margin:0 auto 16px;width:220px}
+.login h1{font-size:30px;margin-bottom:6px}
+.login p{color:var(--mut)}
+.names{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:22px 0}
+.names button{min-height:84px;font:700 20px Outfit,Inter,sans-serif;background:var(--ct);color:var(--ink);border:2px solid color-mix(in srgb,var(--c) 45%,transparent);border-radius:14px}
+.names button:hover{border-color:var(--c)}
+.pinbox{display:flex;justify-content:center;gap:12px;margin:18px 0}
+.pinbox i{width:22px;height:22px;border-radius:50%;border:2px solid var(--ink);display:block}
+.pinbox i.on{background:var(--ink)}
+.pad{display:grid;grid-template-columns:repeat(3,96px);gap:12px;justify-content:center;margin:10px 0 18px}
+.pad button{min-height:76px;font:700 28px Outfit,sans-serif;border-radius:14px}
+.err{color:var(--red);font-weight:600;min-height:1.5em}
+.form{max-width:760px}
+.form fieldset{border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:0 0 16px;background:var(--card)}
+.form legend{font:700 18px Outfit,Inter,sans-serif;padding:0 6px}
+label{display:block;font-weight:600;font-size:15px;color:var(--mut)}
+label input,label select,label textarea{margin-top:4px;color:var(--ink);font-weight:400}
+.hint{font-size:14px;color:var(--mut);margin:4px 0 0}
+.tagin{font:700 34px Outfit,sans-serif;letter-spacing:2px;text-align:center;max-width:200px}
+.tagok{font-weight:600}
+.big-tag{display:inline-block;background:var(--c,#151515);color:#fff;border-radius:10px;padding:2px 14px;font:700 30px/1.3 Outfit,sans-serif;margin-right:10px}
+.status-btns{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.status-btns button{background:var(--ct);color:var(--ink);border:2px solid color-mix(in srgb,var(--c) 40%,transparent);min-height:56px}
+.status-btns button[aria-pressed=true]{background:var(--c);color:#fff;border-color:var(--c)}
+.timeline{list-style:none;margin:0;padding:0}
+.timeline li{border-left:4px solid var(--line);padding:6px 0 10px 12px;margin-left:4px}
+.timeline li.status{border-left-color:var(--y)}
+.timeline small{display:block;color:var(--mut);font-size:13px}
+.list{display:grid;gap:8px}
+.list a{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-left:8px solid var(--c,var(--line));border-radius:10px;color:var(--ink);text-decoration:none}
+.list a:hover{border-color:var(--c,var(--y))}
+.list a b{font-size:17px}
+.list a span{color:var(--mut);font-size:14px}
+.subnav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px}
+.subnav a{padding:10px 14px;border-radius:20px;background:var(--card);border:1px solid var(--line);color:var(--ink);text-decoration:none;font-weight:600}
+.subnav a[aria-current=page]{background:var(--y);border-color:var(--y);color:#fff}
+#offline{position:fixed;top:0;left:0;right:0;background:#b3261e;color:#fff;text-align:center;padding:8px;font-weight:600;z-index:20}
+.card{cursor:pointer}
+a.card{color:inherit;text-decoration:none}
+.wtbl td,.wtbl th{padding:8px 6px}
+.lookup{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+.lookup input{width:150px;font:700 22px Outfit,sans-serif;text-align:center}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+@media(max-width:600px){.pad{grid-template-columns:repeat(3,80px)}.pad button{min-height:68px}}

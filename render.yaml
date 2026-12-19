@@ -1,0 +1,33 @@
+# Render Blueprint: in Render choose New > Blueprint and pick this repository.
+# It creates the web app and its database together.
+services:
+  - type: web
+    name: brenham-repair
+    runtime: node
+    plan: starter            # always on, no sleeping ($7/month)
+    region: ohio
+    branch: main
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: brenham-repair-db
+          property: connectionString
+      # One-time code for creating the owner account on first sign-in.
+      # Find it in Render: brenham-repair > Environment > SETUP_CODE.
+      - key: SETUP_CODE
+        generateValue: true
+
+databases:
+  - name: brenham-repair-db
+    databaseName: brenham_repair
+    user: brenham
+    plan: basic-256mb        # paid plan: kept forever, with point-in-time recovery backups
+    region: ohio
+    postgresMajorVersion: "16"
+    ipAllowList: []          # only the app inside Render can reach the database
