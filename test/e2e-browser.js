@@ -28,5 +28,5 @@ await step('claim submit',async()=>{await p.fill('[name=cause]','Belt frayed');a
 await step('pickup frees tag',async()=>{await p.goto(B+'/#/');await p.fill('#tl','1005');await p.click('.lookup button');await p.waitForSelector('.big-tag');await p.click('text=Customer picked it up');await p.waitForURL(/#\/repairs$/);const r=await (await p.request.get(B+'/api/tags/1005')).json();if(!r.free)throw new Error('not free');});
 await step('lock and PIN login as tech',async()=>{await p.click('text=Lock / switch person');await p.click('.names >> text=Tech Test');for(const n of '1111')await p.click(`.pad >> text="${n}"`);await p.click('text=Go');await p.waitForSelector('.who >> text=Tech Test');await p.goto(B+'/#/settings/staff');await p.waitForSelector('.subnav');if(await p.$('text=Staff >> visible=true'))throw new Error('tech sees staff tab');});
 await step('wrong pin',async()=>{await p.click('text=Lock / switch person');await p.click('.names >> text=Tech Test');for(const n of '9999')await p.click(`.pad >> text="${n}"`);await p.click('text=Go');await p.waitForSelector('.err:has-text("Wrong PIN")');});
-await p.screenshot({path:SP+'e2e-login.png'});
+await step('refresh button',async()=>{await p.click('text=Pick another name');await p.click('text=↻ Refresh');await p.waitForSelector('.names');});
 console.log('errors',errs);await b.close();})();

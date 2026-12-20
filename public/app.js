@@ -126,7 +126,8 @@ function renderLogin(err = '') {
   if (!s) {
     $('#app').innerHTML = `${practiceBar()}<div class="login">${logoBlock()}<h1>Who's working?</h1><p>Tap your name.</p>
       ${app.practice ? `<div class="warn c-o" style="text-align:left">Practice PINs: ${app.practicePins.map(x => `<b>${esc(x.name)}</b> ${esc(x.pin)}`).join(' · ')}</div>` : ''}
-      <div class="names">${app.staffList.map(x => `<button class="${esc(x.color)}" data-act="pickname" data-id="${x.id}">${esc(x.name)}</button>`).join('')}</div></div>`;
+      <div class="names">${app.staffList.map(x => `<button class="${esc(x.color)}" data-act="pickname" data-id="${x.id}">${esc(x.name)}</button>`).join('')}</div>
+      <button data-act="hardrefresh">↻ Refresh</button></div>`;
     return;
   }
   $('#app').innerHTML = `${practiceBar()}<div class="login">${logoBlock()}<h1>Hi ${esc(s.name)}</h1><p>Type your PIN.</p>
@@ -175,7 +176,7 @@ const NAV = [['#/', 'Home'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in']
 function frame(active, body) {
   $('#app').innerHTML = `${practiceBar()}<header><div class="wrap">
     <div class="top"><a href="#/">${logoBlock()}</a><div><h1>Shop system</h1><p>${esc(app.settings.shop?.address || '')}</p></div>
-      <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span><button data-act="lock">Lock / switch person</button></div></div>
+      <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span><button data-act="hardrefresh" aria-label="Refresh">↻ Refresh</button><button data-act="lock">Lock / switch person</button></div></div>
     <nav aria-label="Main">${NAV.map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
   </div></header><main class="wrap" id="main">${body}</main>`;
 }
@@ -766,6 +767,12 @@ async function runImport(commit) {
 
 const ACT = {
   reload: () => location.reload(),
+  // Loads the newest version of the app and fresh data (no browser button in the home-screen app)
+  hardrefresh: async () => {
+    toast('Refreshing…');
+    try { const r = await navigator.serviceWorker?.getRegistration(); await r?.update(); } catch { /* still reload */ }
+    location.reload();
+  },
   pickname: d => { app.login = { id: d.id ? Number(d.id) : null, pin: '' }; renderLogin(); },
   pin: d => { if (app.login.pin.length < 6) app.login.pin += d.n; renderLogin(); if (app.login.pin.length === 6) doLogin(); },
   pinback: () => { app.login.pin = app.login.pin.slice(0, -1); renderLogin(); },
@@ -951,6 +958,10 @@ document.addEventListener('input', e => {
       } catch { m.textContent = ''; }
     }, 300);
   }
+});
+
+document.addEventListener('focusin', e => {
+  if (e.target.matches('input[name=tag], #tl')) setTimeout(() => e.target.select(), 0);
 });
 
 document.addEventListener('change', async e => {
