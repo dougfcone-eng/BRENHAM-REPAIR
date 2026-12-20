@@ -349,7 +349,6 @@ async function pageRepair(id) {
 
 async function pageCheckin(customerId) {
   loading('#/checkin');
-  const free = await GET('/tags/free');
   let c = null;
   if (customerId) c = await GET('/customers/' + customerId);
   app.cache.checkin = { c };
@@ -371,8 +370,8 @@ async function pageCheckin(customerId) {
         <datalist id="brands">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
       </fieldset>
       <fieldset><legend>3. Tag and problem</legend>
-        <div class="row"><label>Tag number on the machine<input class="tagin" name="tag" inputmode="numeric" maxlength="4" value="${free.tag ?? ''}" data-act-input="tagcheck" required></label>
-          <div><p class="hint">Grab any free tag. The lowest free one is ${free.tag ?? 'none'}.</p><p id="tagmsg" class="tagok"></p></div></div>
+        <div class="row"><label>Tag number on the machine<input class="tagin" name="tag" inputmode="numeric" maxlength="4" value="" placeholder="0000" pattern="[0-9]{1,4}" autocomplete="off" data-act-input="tagcheck" required></label>
+          <div><p class="hint">Type the number from the paper tag you put on the machine. The app checks that it isn't already on another repair.</p><p id="tagmsg" class="tagok"></p></div></div>
         <label>What's wrong? (what the customer said)<textarea name="problem" required></textarea></label>
         <div class="row" style="margin-top:10px">
           <label>Technician<select name="tech_id"><option value="">Assign later</option>${techs.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
@@ -844,6 +843,7 @@ const FORM = {
     const c = app.cache.checkin.c;
     const btn = form.querySelector('button.pri'); btn.disabled = true;
     try {
+      if (!/^\d{1,4}$/.test(f.tag.trim())) { $('#err').textContent = 'Type the tag number from the paper tag.'; btn.disabled = false; $('[name=tag]').focus(); return; }
       const body = { ...f, customer_id: c.id, tag: Number(f.tag) };
       if (f.unit_id) { delete body.save_unit; }
       const w = await POST('/work-orders', body);
