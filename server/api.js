@@ -343,10 +343,11 @@ r.get('/work-orders', wrap(async (req, res) => {
     return res.json(await db.all(
       `SELECT ${WO_COLS} ${WO_FROM}
        WHERE w.tag = $1
+          OR ($1 >= 0 AND w.tag::text LIKE $4 || '%')
           OR (length($2) >= 3 AND EXISTS (SELECT 1 FROM customer_phones p WHERE p.customer_id = c.id AND p.phone LIKE '%' || $2 || '%'))
           OR c.name ILIKE $3 OR c.company ILIKE $3 OR w.serial ILIKE $3 OR w.unit_text ILIKE $3
        ORDER BY (w.status IN ('picked_up','cancelled')), (w.tag = $1) DESC, w.created_at DESC LIMIT 50`,
-      [tag, digits, `%${qs}%`]));
+      [tag, digits, `%${qs}%`, qs]));
   }
   res.json(await db.all(`SELECT ${WO_COLS} ${WO_FROM} WHERE ${where} ORDER BY w.created_at ${which === 'open' ? 'ASC' : 'DESC'} LIMIT 500`));
 }));
