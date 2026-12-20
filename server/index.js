@@ -46,12 +46,21 @@ app.use('/api', (req, res, next) => {
 });
 app.use('/api', auth.loadSession, api);
 
+// The page names each script with this release's version, so phones and
+// iPads always load the newest screens after an update.
+const VERSION = (process.env.RENDER_GIT_COMMIT || String(Date.now())).slice(0, 12);
+const indexHtml = require('fs').readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8')
+  .replace(/\?v=[0-9a-z]+/g, '?v=' + VERSION);
+const sendIndex = (_req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.type('html').send(indexHtml); };
+app.get(['/', '/index.html'], sendIndex);
+
 app.use(express.static(path.join(__dirname, '..', 'public'), {
+  index: false,
   setHeaders(res, file) {
     if (/\.(html|webmanifest)$|sw\.js$/.test(file)) res.setHeader('Cache-Control', 'no-cache');
   }
 }));
-app.get('*', (_req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+app.get('*', sendIndex);
 
 const port = Number(process.env.PORT) || 3000;
 

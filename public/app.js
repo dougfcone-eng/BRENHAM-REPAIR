@@ -222,7 +222,7 @@ async function pageHome() {
     <form class="lookup" data-form="taglookup"><label for="tl" style="color:var(--ink);font-size:17px">Find a repair</label>
       <input id="tl" name="q" data-act-input="wofind" placeholder="Tag #, phone or name" autocomplete="off" style="width:min(360px,100%);font-size:19px;text-align:left"><button class="pri">Find</button></form>
     <div class="findhelp">
-      <p><b>Start typing any one of these. Matches show up as you type:</b></p>
+      <p><b>Start typing any one of these. Repairs and customers show up as you type:</b></p>
       <ul>
         <li><span class="pill c-b">Tag number</span> the number on the paper tag, like <b>1042</b>. Tap <b>Find</b> to jump straight to it.</li>
         <li><span class="pill c-g">Phone number</span> all of it or just the last 4, like <b>0201</b>. Shows that customer's repairs.</li>
@@ -402,7 +402,10 @@ async function findRepairs(qv, go) {
   const my = ++findSeq;
   if (qv.length < 2 && !(go && qv)) { out.innerHTML = ''; if (help) help.hidden = false; return; }
   try {
-    const list = await GET('/work-orders?which=search&q=' + encodeURIComponent(qv));
+    const [list, custs] = await Promise.all([
+      GET('/work-orders?which=search&q=' + encodeURIComponent(qv)),
+      GET('/customers?q=' + encodeURIComponent(qv))
+    ]);
     if (my !== findSeq || !document.contains(out)) return; // a newer search already started
     const open = list.filter(w => !['picked_up', 'cancelled'].includes(w.status));
     if (go) {
@@ -411,10 +414,16 @@ async function findRepairs(qv, go) {
       if (list.length === 1) { location.hash = '#/repair/' + list[0].id; return; }
     }
     if (help) help.hidden = true;
-    out.innerHTML = list.length
-      ? `<p class="hint" style="margin:0">${open.length} in the shop${list.length > open.length ? `, ${list.length - open.length} picked up before` : ''}</p>` +
+    const repairsHtml = list.length
+      ? `<p class="hint" style="margin:0"><b>Repairs:</b> ${open.length} in the shop${list.length > open.length ? `, ${list.length - open.length} picked up before` : ''}</p>` +
         list.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${w.tag} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')
-      : `<p class="empty">No repair found for "${esc(qv)}". <a href="#/customers">Search customers</a> instead.</p>`;
+      : `<p class="empty">No repairs found for "${esc(qv)}".</p>`;
+    // Customers who match, so a new repair can be checked in from here
+    const custHtml = custs.length
+      ? `<p class="hint" style="margin:10px 0 0"><b>Customers:</b> ${custs.length}${custs.length === 50 ? '+' : ''} found</p>` +
+        custs.slice(0, 8).map(c => `<a class="${CONTACT[c.contact_pref][1]}" href="#/customer/${c.id}"><b>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</b><span>${esc(c.phones.map(x => fmtPhone(x.phone)).join(' · '))}</span>${c.ag_status === 'expired' ? pill(AG.expired) : ''}<span class="btnlink" data-href="#/checkin/${c.id}" style="min-height:36px">Check in a repair</span></a>`).join('')
+      : `<p class="empty">No customers found either. New customer? <a href="#/customer/new">Add them</a>.</p>`;
+    out.innerHTML = repairsHtml + custHtml;
   } catch (e) { oops(e); }
 }
 function customerSearch(input, targetSel, linkFn) {
@@ -820,7 +829,7 @@ const FORM = {
     try { app.me = await POST('/setup', f); await afterLogin(); } catch (e) { $('#err').textContent = e.message; }
   },
   // Find button or Enter: open the repair if there's one clear match
-  taglookup: f => findRepairs((f.q || '').trim(), true),
+  taglookup: f => { clearTimeout(searchT); findRepairs((f.q || '').trim(), true); },
   wo: async f => {
     const w = app.cache.wo;
     try { await PATCH('/work-orders/' + w.id, { ...f, tag: Number(f.tag) }); toast('Saved'); refresh(); } catch (e) { oops(e); }
@@ -897,6 +906,8 @@ const FORM = {
 };
 
 document.addEventListener('click', e => {
+  const jump = e.target.closest('[data-href]');
+  if (jump) { e.preventDefault(); location.hash = jump.dataset.href; return; }
   const el = e.target.closest('[data-act]');
   if (!el || el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'button') return;
   if (el.tagName === 'A' || el.tagName === 'BUTTON') e.preventDefault();
