@@ -212,6 +212,16 @@ async function pageHome() {
   frame('#/', `
     <form class="lookup" data-form="taglookup"><label for="tl" style="color:var(--ink);font-size:17px">Find a repair</label>
       <input id="tl" name="q" placeholder="Tag #, phone or name" autocomplete="off" style="width:min(360px,100%);font-size:19px;text-align:left"><button class="pri">Find</button></form>
+    <div class="findhelp">
+      <p><b>Type any one of these, then tap Find:</b></p>
+      <ul>
+        <li><span class="pill c-b">Tag number</span> the number on the paper tag, like <b>1042</b>. Opens that repair right away.</li>
+        <li><span class="pill c-g">Phone number</span> all of it or just the last 4, like <b>0201</b>. Shows that customer's repairs.</li>
+        <li><span class="pill c-p">Name</span> first or last name, or the company, like <b>Smith</b>.</li>
+        <li><span class="pill c-o">Serial or machine</span> like <b>TimeCutter</b> or part of the serial number.</li>
+      </ul>
+      <p class="hint">Repairs in the shop are listed first, in color. Picked-up repairs are gray, below them. Nothing found? The customer may be new: tap <b>Check in a repair</b>.</p>
+    </div>
     <div id="wofind" class="list" style="margin-bottom:16px"></div>
     <div class="home">
       <a class="big c-b" href="#/checkin">Check in a repair<small>Customer, machine, tag number</small></a>
@@ -783,6 +793,7 @@ const FORM = {
         if (hit) { location.hash = '#/repair/' + hit.id; return; }
       }
       if (list.length === 1) { location.hash = '#/repair/' + list[0].id; return; }
+      $('.findhelp')?.remove();
       $('#wofind').innerHTML = list.length
         ? `<p class="hint" style="margin:0">${open.length} in the shop${list.length > open.length ? `, ${list.length - open.length} picked up before` : ''}</p>` +
           list.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${w.tag} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')
