@@ -626,7 +626,7 @@ r.get('/settings', wrap(async (_req, res) => {
   res.json(Object.fromEntries(rows.map(x => [x.key, x.value])));
 }));
 
-const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders'];
+const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders', 'card_processor'];
 r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
   const b = req.body || {};
   for (const key of Object.keys(b)) {
@@ -647,6 +647,7 @@ r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
     }
     if (key === 'warranty_labor_rate' || key === 'idle_lock_minutes' || key === 'drawer_float') v = Math.max(0, Number(v) || 0);
     if (key === 'sales_tax_rate') { v = Number(v); if (!(v >= 0 && v < 20)) throw new Bad('Sales tax rate looks wrong. Type it as a percent, like 8.25.'); }
+    if (key === 'card_processor') v = str(v, 40);
     if (key === 'lenders') v = (Array.isArray(v) ? v : []).map(x => str(x, 80)).filter(Boolean);
     await db.q('INSERT INTO settings(key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify(v)]);
   }

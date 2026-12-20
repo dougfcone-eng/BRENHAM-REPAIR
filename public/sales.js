@@ -11,6 +11,8 @@ const TAXM = { tax: ['Charge sales tax', 'c-b'], ag: ['Ag/Timber: no tax', 'c-g'
 const ITEM_KIND = { equipment: 'Equipment (mower, saw…)', part: 'Part', accessory: 'Accessory', service: 'Service' };
 const LINE_KIND = { equipment: 'Equipment', part: 'Part', accessory: 'Accessory', service: 'Service', labor: 'Labor', fee: 'Fee' };
 const saleNo = s => 'S-' + s.number;
+// The card machine the shop uses (Settings, Shop)
+const cardCo = () => esc(app.settings.card_processor || 'card');
 
 function salesNav(active) {
   const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory']];
@@ -139,8 +141,8 @@ function payForm(m, s) {
   const forms = {
     cash: `${amt('Cash handed to you ($)')}<p class="hint">If they hand you more, the app shows the change to give back.</p>`,
     check: `<div class="row">${amt('Check amount ($)')}<label>Check number<input name="check_no" inputmode="numeric"></label></div>`,
-    card: `<div class="warn c-p"><b>First run the card on the QuickBooks reader.</b> When it's approved, record it here. Never type the card number.</div>
-      <div class="row">${amt('Amount charged ($)')}<label>QuickBooks receipt or approval # (optional)<input name="ref" autocomplete="off"></label></div>`,
+    card: `<div class="warn c-p"><b>First run the card on the ${cardCo()} machine.</b> When it's approved, record it here. Never type the card number.</div>
+      <div class="row">${amt('Amount charged ($)')}<label>${cardCo()} approval or receipt # (optional)<input name="ref" autocomplete="off"></label></div>`,
     account: `<div class="warn c-o"><b>No money today.</b> The ${money(s.balance)} goes on ${esc(s.customer_name || 'the customer')}'s account to pay later.
       ${s.customer_id ? '' : '<br><b>Pick the customer first.</b>'}${s.signed ? '' : '<br><b>The customer needs to sign below first.</b>'}</div>
       <input type="hidden" name="amount" value="${bal}">`,
@@ -222,7 +224,7 @@ async function pageDay(date) {
       <div class="panel" style="margin-top:16px"><h3>How it was paid</h3><dl class="sum daymoney">
         <dt>${pill(PAY.cash)}</dt><dd>${money(m.cash)}${m.paid_off_cash ? ` + ${money(m.paid_off_cash)} paid on accounts` : ''}</dd>
         <dt>${pill(PAY.check)}</dt><dd>${money(m.check)}${m.paid_off_check ? ` + ${money(m.paid_off_check)} paid on accounts` : ''}</dd>
-        <dt>${pill(PAY.card)}</dt><dd>${money(m.card + m.paid_off_card)} <small class="mut">(QuickBooks deposits this)</small></dd>
+        <dt>${pill(PAY.card)}</dt><dd>${money(m.card + m.paid_off_card)} <small class="mut">(${cardCo()} deposits this)</small></dd>
         ${m.ach || m.paid_off_ach ? `<dt>${pill(PAY.ach)}</dt><dd>${money(m.ach + m.paid_off_ach)}</dd>` : ''}
         <dt>${pill(PAY.account)}</dt><dd>${money(m.account)} <small class="mut">charged to accounts today</small></dd>
         <dt>${pill(PAY.finance)}</dt><dd>${money(m.finance)}${m.dealer_fee ? ` · dealer fees ${money(m.dealer_fee)}` : ''} <small class="mut">waiting on the lender's ACH</small></dd>
@@ -262,7 +264,7 @@ function dayPrint(d) {
   const row = (a, b) => `<tr><td>${a}</td><td class="n">${b}</td></tr>`;
   return `<div class="pr"><h2 class="pc">${esc(S.name || 'Brenham Repair Center')}</h2><h2>Close of day · ${fmtDate(d.date)}</h2>
     <table>${row('Sales finished', t.count)}${row('Sales total', money(t.sales))}${row('Sales tax collected', money(t.tax))}${row('Ag/Timber (no tax)', money(t.ag_exempt))}${row('Other no-tax', money(t.other_exempt))}
-    <tr class="tt"><td>Payments</td><td></td></tr>${row('Cash', money(m.cash + m.paid_off_cash))}${row('Checks', money(m.check + m.paid_off_check))}${row('Card (QuickBooks)', money(m.card + m.paid_off_card))}
+    <tr class="tt"><td>Payments</td><td></td></tr>${row('Cash', money(m.cash + m.paid_off_cash))}${row('Checks', money(m.check + m.paid_off_check))}${row(`Card (${cardCo()})`, money(m.card + m.paid_off_card))}
     ${m.ach || m.paid_off_ach ? row('ACH', money(m.ach + m.paid_off_ach)) : ''}${row('Charged to accounts', money(m.account))}${row('Lender financing (pending)', money(m.finance))}${m.dealer_fee ? row('Dealer fees', money(m.dealer_fee)) : ''}${m.lender_received ? row('Lender money arrived', money(m.lender_received)) : ''}
     ${c ? `<tr class="tt"><td>Drawer</td><td></td></tr>${row('Cash expected', money(c.cash_expected))}${row('Cash counted', money(c.cash_counted))}${row('Checks expected', money(c.checks_expected))}${row('Checks counted', money(c.checks_counted) + ` (${c.check_count})`)}
       ${row(c.over_short < 0 ? 'SHORT' : c.over_short > 0 ? 'OVER' : 'Over / short', money(Math.abs(c.over_short)))}${row('Left in drawer', money(c.float_amount))}
@@ -328,7 +330,7 @@ function owedForm(p) {
     <div class="row"><label>Amount ($)<input name="received_amount" inputmode="decimal" value="${(p.amount - p.dealer_fee).toFixed(2)}" ${fin ? '' : 'readonly'}></label>
       <label>Date<input type="date" name="received_on" value="${today()}" max="${today()}"></label>
       <label>${fin ? 'ACH reference' : 'Check # or card receipt #'} (optional)<input name="ref"></label></div>
-    ${fin ? '' : '<p class="hint">Cash and checks go in today\'s drawer count. Run cards on the QuickBooks reader first.</p>'}
+    ${fin ? '' : '<p class="hint">Cash and checks go in today\'s drawer count. Run cards on the ' + cardCo() + ' machine first.</p>'}
     <p class="err" id="err"></p><div class="acts" style="justify-content:flex-start"><button class="pri">Save</button><button type="button" data-act="owedcancel">Cancel</button></div></form>`;
 }
 

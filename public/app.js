@@ -249,7 +249,7 @@ async function pageHome() {
       ${isCounter() ? `<a class="big c-r" href="#/day">Close the day<small>Count the drawer, deposit bag</small></a>` : ''}
       <a class="big c-n" href="#/settings">Settings<small>My PIN, add to this device, printing</small></a>
     </div>
-    <div class="note">Sales are new: while we run alongside Flyntlok, ask the manager which system to ring sales up in. QuickBooks sync comes next.</div>`);
+    <div class="note">Sales are new: while we run alongside Flyntlok, ask the manager which system to ring sales up in. Cards run on the Gravity machine as now. QuickBooks sync comes next.</div>`);
   $('#tl')?.focus({ preventScroll: true });
 }
 
@@ -659,7 +659,8 @@ async function pageSettings(tab) {
       <fieldset><legend>Shared devices</legend><label>Sign out after this many minutes with no use (0 = never)<input name="idle" inputmode="numeric" value="${S.idle_lock_minutes ?? 15}"></label></fieldset>
       <fieldset><legend>Sales</legend>
         <div class="row"><label>Sales tax rate (%)<input name="taxrate" inputmode="decimal" value="${S.sales_tax_rate ?? 8.25}"></label>
-          <label>Cash kept in the drawer ($)<input name="float" inputmode="decimal" value="${S.drawer_float ?? 200}"></label></div>
+          <label>Cash kept in the drawer ($)<input name="float" inputmode="decimal" value="${S.drawer_float ?? 200}"></label>
+          <label>Card machine company<input name="cardco" value="${esc(S.card_processor ?? 'Gravity')}"></label></div>
         <label>Lenders (one per line)<textarea name="lenders">${esc((S.lenders || []).join('\n'))}</textarea></label>
         <p class="hint">Brenham is 8.25% (6.25% state, 1.5% city, 0.5% county). Confirm with the accountant. A new rate applies to new sales.</p></fieldset>
       <fieldset><legend>Warranty labor rate</legend><label>Dollars per hour on claims<input name="rate" inputmode="decimal" value="${S.warranty_labor_rate ?? 0}"></label></fieldset>
@@ -915,7 +916,7 @@ const FORM = {
       app.settings = await PUT('/settings', {
         tags: { min: Number(f.tmin), max: Number(f.tmax) }, report_emails: f.emails.split(/[\s,;]+/).filter(Boolean),
         idle_lock_minutes: Number(f.idle), warranty_labor_rate: Number(f.rate),
-        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
+        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), card_processor: f.cardco, lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
       });
       startIdle(); toast('Settings saved');
     } catch (e) { $('#err').textContent = e.message; }

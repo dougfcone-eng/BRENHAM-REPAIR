@@ -1,7 +1,7 @@
 'use strict';
 // Sales, payments, end-of-day drawer close, deposits, charge accounts and inventory.
-// Card payments are run on the QuickBooks Payments reader. This app keeps
-// only the amount and QuickBooks' reference, never a card number.
+// Card payments are run on the shop's card machine (Gravity Payments). This app
+// keeps only the amount and the approval number, never a card number.
 const express = require('express');
 const db = require('./db');
 const auth = require('./auth');
@@ -29,7 +29,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
   // A long run of digits looks like a card number. Never keep one.
   const noCardNumbers = v => {
     if (/\d[\d\s-]{11,}\d/.test(v) && v.replace(/\D/g, '').length >= 12) {
-      throw new Bad('That looks like a card number. Never type card numbers here: run the card on the QuickBooks reader and type only its receipt or approval number.');
+      throw new Bad('That looks like a card number. Never type card numbers here: run the card on the card machine and type only its approval number.');
     }
     return v;
   };
@@ -419,7 +419,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       if (s.status === 'paid') {
         if (!['manager', 'owner'].includes(req.staff.role)) throw new Bad('Ask a manager to void a finished sale.', 403);
         if ((await c.query('SELECT 1 FROM day_closes WHERE business_date=$1', [s.paid_date])).rowCount) {
-          throw new Bad('That day is already closed. Do a refund instead (coming with QuickBooks), or ask the owner.');
+          throw new Bad('That day is already closed. Refunds are coming soon; for now ask the owner.');
         }
         if ((await c.query("SELECT 1 FROM payments WHERE sale_id=$1 AND settled_method <> ''", [id])).rowCount) {
           throw new Bad('Part of this sale was already paid off on account or by the lender. Ask the owner.');

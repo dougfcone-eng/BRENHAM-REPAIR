@@ -20,6 +20,8 @@ module.exports = {
     // Brenham: 6.25% state + 1.5% city + 0.5% county. Confirm with the accountant.
     sales_tax_rate: 8.25,
     drawer_float: 200,
+    // Who runs the shop's credit cards (shown on the payment screen)
+    card_processor: 'Gravity',
     lenders: ['Sheffield Financial']
   }
 };
