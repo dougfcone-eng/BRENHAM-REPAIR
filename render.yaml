@@ -23,6 +23,30 @@ services:
       - key: SETUP_CODE
         generateValue: true
 
+  # Practice copy for training and testing. Same look, fake data only.
+  # Its tables live in a separate "practice" area of the database, so it can
+  # never see or change real shop data. Free plan: it goes to sleep when
+  # nobody uses it and takes about a minute to wake up.
+  - type: web
+    name: brenham-repair-practice
+    runtime: node
+    plan: free
+    region: ohio
+    branch: main
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SANDBOX
+        value: "1"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: brenham-repair-db
+          property: connectionString
+
 databases:
   - name: brenham-repair-db
     databaseName: brenham_repair

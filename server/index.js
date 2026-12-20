@@ -25,6 +25,14 @@ app.get('/healthz', async (_req, res) => {
   try { await db.q('SELECT 1'); res.json({ ok: true }); } catch { res.status(503).json({ ok: false }); }
 });
 
+if (db.SANDBOX) {
+  app.get('/manifest.webmanifest', (_req, res) => {
+    const m = JSON.parse(require('fs').readFileSync(path.join(__dirname, '..', 'public', 'manifest.webmanifest'), 'utf8'));
+    m.name = 'Brenham Repair PRACTICE'; m.short_name = 'BR Practice'; m.theme_color = '#c2570a';
+    res.type('application/manifest+json').send(JSON.stringify(m));
+  });
+}
+
 app.use('/api/import', express.json({ limit: '30mb' }));
 app.use(express.json({ limit: '8mb' }));
 
@@ -49,6 +57,7 @@ const port = Number(process.env.PORT) || 3000;
 
 if (require.main === module) {
   db.migrate()
+    .then(() => (db.SANDBOX ? require('./practice-seed').seed() : null))
     .then(() => app.listen(port, () => console.log(`Brenham Repair running on port ${port}`)))
     .catch(e => { console.error('Could not start:', e); process.exit(1); });
 }

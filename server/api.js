@@ -24,7 +24,10 @@ const CLAIM_STATUSES = ['draft', 'submitted', 'paid', 'denied'];
 
 r.get('/setup-status', wrap(async (_req, res) => {
   const n = await db.one('SELECT count(*)::int AS n FROM staff');
-  res.json({ needsSetup: n.n === 0, setupCodeRequired: !!process.env.SETUP_CODE });
+  res.json({
+    needsSetup: n.n === 0, setupCodeRequired: !!process.env.SETUP_CODE, practice: db.SANDBOX,
+    practicePins: db.SANDBOX ? require('./practice-seed').PRACTICE_STAFF.map(s => ({ name: s.name, pin: s.pin })) : undefined
+  });
 }));
 
 // First run only: creates the owner account. Needs SETUP_CODE when one is set.
@@ -759,6 +762,14 @@ r.get('/export', auth.requireRole('owner'), wrap(async (req, res) => {
   await log(req.staff.id, 'export');
   res.setHeader('Content-Disposition', `attachment; filename="brenham-repair-backup-${out.exported_at.slice(0, 10)}.json"`);
   res.json(out);
+}));
+
+// Practice copy only: anyone signed in can wipe it back to the sample data
+r.post('/practice/reset', wrap(async (req, res) => {
+  if (!db.SANDBOX) throw new Bad('This is the real shop system. It cannot be reset.', 403);
+  await db.resetPractice();
+  res.setHeader('Set-Cookie', 'br_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' + (process.env.NODE_ENV === 'production' ? '; Secure' : ''));
+  res.json({ ok: true });
 }));
 
 r.get('/audit', auth.requireRole('manager'), wrap(async (_req, res) => {

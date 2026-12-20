@@ -12,7 +12,12 @@ const url = process.env.DATABASE_URL || 'postgres://localhost/brenham_repair';
 // Render's internal connection string doesn't use SSL; external ones need it.
 const ssl = /sslmode=require/.test(url) || process.env.PGSSL === '1' ? { rejectUnauthorized: false } : false;
 
-const pool = new Pool({ connectionString: url, ssl, max: 10 });
+// The practice copy (SANDBOX=1) keeps its tables in their own schema, "practice",
+// inside the same database. Its connections can only see that schema, so
+// practice data and real shop data never mix.
+const SANDBOX = process.env.SANDBOX === '1';
+const SCHEMA = SANDBOX ? 'practice' : 'public';
+const pool = new Pool({ connectionString: url, ssl, max: SANDBOX ? 4 : 10, options: `-c search_path=${SCHEMA}` });
 
 const q = (text, params) => pool.query(text, params);
 const one = async (text, params) => (await pool.query(text, params)).rows[0] || null;
@@ -34,6 +39,7 @@ async function tx(fn) {
 }
 
 async function migrate() {
+  if (SANDBOX) await pool.query('CREATE SCHEMA IF NOT EXISTS practice');
   const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
   await pool.query(sql);
   const defaults = require('./defaults');
@@ -42,4 +48,12 @@ async function migrate() {
   }
 }
 
-module.exports = { pool, q, one, all, tx, migrate };
+// Practice copy only: wipe everything and start again with the sample data.
+async function resetPractice() {
+  if (!SANDBOX || SCHEMA !== 'practice') throw new Error('Reset only works on the practice copy.');
+  await pool.query('DROP SCHEMA IF EXISTS practice CASCADE');
+  await migrate();
+  await require('./practice-seed').seed();
+}
+
+module.exports = { pool, q, one, all, tx, migrate, resetPractice, SANDBOX, SCHEMA };

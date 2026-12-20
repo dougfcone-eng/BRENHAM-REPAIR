@@ -76,6 +76,10 @@ function formData(form) {
 async function boot() {
   try {
     const st = await GET('/setup-status');
+    app.practice = !!st.practice;
+    app.practicePins = st.practicePins || [];
+    document.body.classList.toggle('practice', app.practice);
+    if (app.practice) document.title = 'PRACTICE · Brenham Repair';
     if (st.needsSetup) return showSetup(st);
     app.me = await GET('/me');
     if (!app.me) return showLogin();
@@ -84,6 +88,10 @@ async function boot() {
     $('#app').innerHTML = `<div class="login"><h1>Can't reach the shop system</h1><p>${esc(e.message)}</p><button class="pri" data-act="reload">Try again</button></div>`;
   }
 }
+
+const practiceBar = () => (app.practice
+  ? `<div class="practicebar"><b>PRACTICE COPY</b> Fake data for learning. Nothing here is real, and nothing here reaches the real shop system.
+     ${app.me ? '<button class="sm" data-act="practicereset">Start over with fresh sample data</button>' : ''}</div>` : '');
 
 function logoBlock() { return '<img class="logo" src="/img/logo.jpg" alt="Brenham Repair Center">'; }
 
@@ -116,11 +124,12 @@ function renderLogin(err = '') {
   const L = app.login;
   const s = app.staffList.find(x => x.id === L.id);
   if (!s) {
-    $('#app').innerHTML = `<div class="login">${logoBlock()}<h1>Who's working?</h1><p>Tap your name.</p>
+    $('#app').innerHTML = `${practiceBar()}<div class="login">${logoBlock()}<h1>Who's working?</h1><p>Tap your name.</p>
+      ${app.practice ? `<div class="warn c-o" style="text-align:left">Practice PINs: ${app.practicePins.map(x => `<b>${esc(x.name)}</b> ${esc(x.pin)}`).join(' · ')}</div>` : ''}
       <div class="names">${app.staffList.map(x => `<button class="${esc(x.color)}" data-act="pickname" data-id="${x.id}">${esc(x.name)}</button>`).join('')}</div></div>`;
     return;
   }
-  $('#app').innerHTML = `<div class="login">${logoBlock()}<h1>Hi ${esc(s.name)}</h1><p>Type your PIN.</p>
+  $('#app').innerHTML = `${practiceBar()}<div class="login">${logoBlock()}<h1>Hi ${esc(s.name)}</h1><p>Type your PIN.</p>
     <div class="pinbox" aria-label="${L.pin.length} numbers typed">${[0, 1, 2, 3, 4, 5].slice(0, Math.max(4, L.pin.length)).map(i => `<i class="${i < L.pin.length ? 'on' : ''}"></i>`).join('')}</div>
     <p class="err" role="alert">${esc(err)}</p>
     <div class="pad">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `<button data-act="pin" data-n="${n}">${n}</button>`).join('')}
@@ -164,7 +173,7 @@ function stopIdle() { clearInterval(idleT); }
 const NAV = [['#/', 'Home'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in'], ['#/customers', 'Customers'], ['#/warranty', 'Warranty'], ['#/settings', 'Settings']];
 
 function frame(active, body) {
-  $('#app').innerHTML = `<header><div class="wrap">
+  $('#app').innerHTML = `${practiceBar()}<header><div class="wrap">
     <div class="top"><a href="#/">${logoBlock()}</a><div><h1>Shop system</h1><p>${esc(app.settings.shop?.address || '')}</p></div>
       <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span><button data-act="lock">Lock / switch person</button></div></div>
     <nav aria-label="Main">${NAV.map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
@@ -774,7 +783,11 @@ const ACT = {
   staffcancel: () => { $('#staffform').innerHTML = ''; },
   install: async () => { if (!installEv) return; installEv.prompt(); await installEv.userChoice; installEv = null; route(); },
   testprint: () => printDoc(`<div class="pr"><img class="plogo" src="/img/logo.jpg" alt=""><h2 class="pc">Test page</h2><p class="pc">If you can read this, printing works from this device.</p><p class="pc">${new Date().toLocaleString()}</p></div>`),
-  impgo: () => runImport(true)
+  impgo: () => runImport(true),
+  practicereset: async () => {
+    if (!confirm('Erase everything in the PRACTICE copy and start over with fresh sample data?')) return;
+    try { await POST('/practice/reset'); app.me = null; location.hash = '#/'; toast('Practice copy reset'); showLogin(); } catch (e) { oops(e); }
+  }
 };
 
 const FORM = {
