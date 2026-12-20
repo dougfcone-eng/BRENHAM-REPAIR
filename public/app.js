@@ -210,8 +210,9 @@ async function pageHome() {
   const toFile = claims.filter(c => c.status === 'draft').length;
   const waiting = claims.filter(c => c.status === 'submitted').length;
   frame('#/', `
-    <form class="lookup" data-form="taglookup"><label for="tl" style="color:var(--ink);font-size:17px">Find a repair by tag number</label>
-      <input id="tl" name="tag" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="Tag #" autocomplete="off"><button class="pri">Open</button></form>
+    <form class="lookup" data-form="taglookup"><label for="tl" style="color:var(--ink);font-size:17px">Find a repair</label>
+      <input id="tl" name="q" placeholder="Tag #, phone or name" autocomplete="off" style="width:min(360px,100%);font-size:19px;text-align:left"><button class="pri">Find</button></form>
+    <div id="wofind" class="list" style="margin-bottom:16px"></div>
     <div class="home">
       <a class="big c-b" href="#/checkin">Check in a repair<small>Customer, machine, tag number</small></a>
       <a class="big c-y" href="#/repairs">Repair board<small><b>${wos.length}</b> machine${wos.length === 1 ? '' : 's'} in the shop${late ? ` · <b style="color:var(--cr)">${late} past promised date</b>` : ''}</small></a>
@@ -771,12 +772,21 @@ const FORM = {
     try { app.me = await POST('/setup', f); await afterLogin(); } catch (e) { $('#err').textContent = e.message; }
   },
   taglookup: async f => {
-    const tag = Number(f.tag);
-    if (!tag && tag !== 0) return;
+    const qv = (f.q || '').trim();
+    if (!qv) return;
     try {
-      const r = await GET('/tags/' + tag);
-      if (r.repair) location.hash = '#/repair/' + r.repair.id;
-      else toast(`Tag ${tag} is not on a repair right now.`);
+      const list = await GET('/work-orders?which=search&q=' + encodeURIComponent(qv));
+      const open = list.filter(w => !['picked_up', 'cancelled'].includes(w.status));
+      // A tag number on one open repair goes straight to it
+      if (/^\d{1,4}$/.test(qv)) {
+        const hit = open.find(w => w.tag === Number(qv));
+        if (hit) { location.hash = '#/repair/' + hit.id; return; }
+      }
+      if (list.length === 1) { location.hash = '#/repair/' + list[0].id; return; }
+      $('#wofind').innerHTML = list.length
+        ? `<p class="hint" style="margin:0">${open.length} in the shop${list.length > open.length ? `, ${list.length - open.length} picked up before` : ''}</p>` +
+          list.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${w.tag} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')
+        : `<p class="empty">No repair found for "${esc(qv)}". <a href="#/customers">Search customers</a> instead.</p>`;
     } catch (e) { oops(e); }
   },
   wo: async f => {

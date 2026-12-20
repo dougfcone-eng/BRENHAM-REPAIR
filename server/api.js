@@ -331,6 +331,20 @@ r.get('/work-orders', wrap(async (req, res) => {
   let where = "w.status NOT IN ('picked_up','cancelled')";
   if (which === 'closed') where = "w.status IN ('picked_up','cancelled') AND w.closed_at > now() - interval '60 days'";
   if (which === 'tag') where = 'w.tag = ' + (Number(req.query.tag) || -1);
+  if (which === 'search') {
+    // Tag number, phone number, customer name or company, serial or machine
+    const qs = str(req.query.q, 100);
+    const digits = qs.replace(/\D/g, '');
+    if (!qs) return res.json([]);
+    const tag = /^\d{1,4}$/.test(qs) ? Number(qs) : -1;
+    return res.json(await db.all(
+      `SELECT ${WO_COLS} ${WO_FROM}
+       WHERE w.tag = $1
+          OR (length($2) >= 3 AND EXISTS (SELECT 1 FROM customer_phones p WHERE p.customer_id = c.id AND p.phone LIKE '%' || $2 || '%'))
+          OR c.name ILIKE $3 OR c.company ILIKE $3 OR w.serial ILIKE $3 OR w.unit_text ILIKE $3
+       ORDER BY (w.status IN ('picked_up','cancelled')), (w.tag = $1) DESC, w.created_at DESC LIMIT 50`,
+      [tag, digits, `%${qs}%`]));
+  }
   res.json(await db.all(`SELECT ${WO_COLS} ${WO_FROM} WHERE ${where} ORDER BY w.created_at ${which === 'open' ? 'ASC' : 'DESC'} LIMIT 500`));
 }));
 
