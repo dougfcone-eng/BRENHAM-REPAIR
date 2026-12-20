@@ -1,0 +1,555 @@
+'use strict';
+/* Sales, payments, close the day, deposits, charge accounts, inventory.
+   Loaded after app.js and uses its helpers ($, esc, money, GET, POST, frame, ACT, FORM...). */
+
+const PAY = {
+  cash: ['Cash', 'c-g'], check: ['Check', 'c-b'], card: ['Card', 'c-p'], account: ['Charge to account', 'c-o'],
+  ach: ['ACH / bank transfer', 'c-n'], finance: ['Lender financing', 'c-y']
+};
+const SALE_ST = { open: ['Not finished', 'c-o'], paid: ['Paid', 'c-g'], void: ['Voided', 'c-n'] };
+const TAXM = { tax: ['Charge sales tax', 'c-b'], ag: ['Ag/Timber: no tax', 'c-g'], exempt: ['Other exemption: no tax', 'c-p'] };
+const ITEM_KIND = { equipment: 'Equipment (mower, saw…)', part: 'Part', accessory: 'Accessory', service: 'Service' };
+const LINE_KIND = { equipment: 'Equipment', part: 'Part', accessory: 'Accessory', service: 'Service', labor: 'Labor', fee: 'Fee' };
+const saleNo = s => 'S-' + s.number;
+
+function salesNav(active) {
+  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory']];
+  return `<div class="bar"><h2>Sales</h2><button class="pri" data-act="newsale" style="min-height:52px;font-size:18px">+ New sale</button></div>
+    <nav class="subnav" aria-label="Sales">${tabs.map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
+}
+
+const saleRow = s => `<a class="${SALE_ST[s.status][1]}" href="#/sale/${s.id}"><b>${saleNo(s)} · ${esc(s.customer_name || 'Walk-in')}${s.wo_tag != null ? ` · repair tag ${s.wo_tag}` : ''}</b>
+  <span>${money(s.total)}${s.status === 'open' && s.paid ? ` · ${money(s.total - s.paid)} still owed` : ''} · ${fmtWhen(s.paid_at || s.created_at)}${s.created_by_name ? ' · ' + esc(s.created_by_name) : ''}</span>${pill(SALE_ST[s.status])}</a>`;
+
+// ---------- Sales list ----------
+
+async function pageSales(which) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/sales');
+  const open = which === 'open';
+  const list = await GET('/sales?which=' + (open ? 'open' : 'today'));
+  const unfinished = list.filter(s => s.status === 'open');
+  const done = list.filter(s => s.status !== 'open');
+  const total = done.filter(s => s.status === 'paid').reduce((t, s) => t + s.total, 0);
+  frame('#/sales', `${salesNav(open ? '#/sales/open' : '#/sales')}
+    <form class="lookup" data-form="salefind"><label for="sf" style="color:var(--ink);font-size:17px">Find a sale</label>
+      <input id="sf" name="q" placeholder="Sale #, name, phone or serial" autocomplete="off" style="width:min(360px,100%);font-size:18px;text-align:left"><button>Find</button></form>
+    <div id="salefound" class="list" style="margin-bottom:16px"></div>
+    ${unfinished.length ? `<h3>Not finished yet</h3><p class="hint" style="margin-top:-6px">Started but not paid. Open one to finish it, or void it.</p><div class="list" style="margin:8px 0 18px">${unfinished.map(saleRow).join('')}</div>` : open ? '<p class="empty">No unfinished sales.</p>' : ''}
+    ${open ? '' : `<h3>Finished today: ${done.filter(s => s.status === 'paid').length} sale${done.length === 1 ? '' : 's'}, ${money(total)}</h3>
+      <div class="list" style="margin-top:8px">${done.map(saleRow).join('') || '<p class="empty">No sales finished yet today.</p>'}</div>
+      <div class="acts" style="justify-content:flex-start"><a class="btnlink" href="#/day">Close the day</a></div>`}`);
+}
+
+// ---------- One sale ----------
+
+async function pageSale(id) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/sales');
+  const s = await GET('/sales/' + id);
+  app.cache.sale = s;
+  renderSale(s);
+}
+
+function renderSale(s, payWith) {
+  app.cache.sale = s;
+  const open = s.status === 'open';
+  const st = SALE_ST[s.status];
+  const rate = Number(s.tax_rate);
+  const lines = s.lines.map(l => {
+    const off = l.list_price > l.price;
+    return `<tr><td>${l.part_no ? `<span class="mono">${esc(l.part_no)}</span> ` : ''}${esc(l.description)}<br><small class="mut">${LINE_KIND[l.kind] || ''}${l.taxable ? '' : ' · no tax on this line'}</small>
+        ${l.kind === 'equipment' ? (open ? `<label style="margin-top:4px">Serial number<input data-act-change="lineserial" data-id="${l.id}" value="${esc(l.serial)}" autocapitalize="characters" placeholder="Type the serial"></label>` : l.serial ? `<br><small>Serial ${esc(l.serial)}</small>` : '') : ''}</td>
+      <td class="n">${open ? `<input class="qty" inputmode="decimal" value="${l.qty}" data-act-change="lineqty" data-id="${l.id}" aria-label="Quantity">` : l.qty}</td>
+      <td class="n">${open ? `<input class="price" inputmode="decimal" value="${l.price.toFixed(2)}" data-act-change="lineprice" data-id="${l.id}" aria-label="Price each">` : money(l.price)}
+        ${off ? `<br><small class="mut">list ${money(l.list_price)}</small>` : ''}</td>
+      <td class="n"><b>${money(l.qty * l.price)}</b></td>
+      ${open ? `<td><button class="sm" data-act="saleline-del" data-id="${l.id}" aria-label="Remove">✕</button></td>` : ''}</tr>`;
+  }).join('');
+  const agExpired = s.ag_status === 'expired';
+  const taxBtn = (m, extra = '') => `<button class="${TAXM[m][1]}" data-act="taxmode" data-m="${m}" aria-pressed="${s.tax_mode === m}" ${open ? '' : 'disabled'} ${extra}>${TAXM[m][0]}${m === 'tax' ? ` ${rate}%` : ''}</button>`;
+  const discount = s.lines.reduce((t, l) => t + Math.max(0, l.list_price - l.price) * l.qty, 0);
+
+  frame('#/sales', `<div class="bar"><h2>Sale ${saleNo(s)}</h2>${pill(st)}
+      ${s.wo_id ? `<a class="btnlink" href="#/repair/${s.wo_id}">Repair tag ${s.wo_tag}</a>` : ''}
+      <a class="btnlink" href="#/sales">All sales</a></div>
+    ${s.status === 'void' ? `<div class="warn c-n"><b>Voided</b> ${fmtWhen(s.voided_at)}: ${esc(s.void_reason)}</div>` : ''}
+    ${s.status === 'paid' ? `<div class="warn c-g" style="font-size:18px"><b>Paid in full.</b> ${fmtWhen(s.paid_at)}${s.wo_id ? ` · Repair tag ${s.wo_tag} is marked picked up.` : ''}
+      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="pri" data-act="printreceipt">Print receipt</button><button data-act="newsale">+ New sale</button></div></div>` : ''}
+    <div class="grid2"><div>
+      <div class="panel"><h3>1. Customer</h3>
+        ${s.customer_id ? `<p style="margin:0"><a href="#/customer/${s.customer_id}"><b>${esc(s.customer_name)}</b></a>${s.customer_company ? ' · ' + esc(s.customer_company) : ''} · ${esc(fmtPhone(s.customer_phone))}
+            ${s.ag_status ? pill(AG[s.ag_status]) : ''} ${open && !s.wo_id ? '<button class="sm" data-act="salecust" data-id="">Change</button>' : ''}</p>`
+          : `<p style="margin:0 0 8px"><b>Walk-in</b> (no customer picked). Pick one to keep the sale in their file, use Ag/Timber, or charge it to their account.</p>
+            ${open ? `<label>Phone number or name<input id="scs" data-act-input="salecustsearch" autocomplete="off" placeholder="Start typing…"></label><div id="scresults" class="pick"></div>
+            <p class="hint">New customer? <a href="#/customer/new">Add them</a>, then come back to this sale from <b>Sales</b>, <b>Not finished</b>.</p>` : ''}`}
+      </div>
+      <div class="panel" style="margin-top:16px"><h3>2. What they're buying</h3>
+        ${open ? `<label>Scan a barcode, or type a part number or name<input id="itemq" data-act-input="itemfind" autocomplete="off" placeholder="Part #, barcode or name" enterkeyhint="search"></label>
+          <div id="itemresults" class="pick"></div>` : ''}
+        ${s.lines.length ? `<div class="scroll"><table class="wtbl saletbl"><thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Price each</th><th class="n">Total</th>${open ? '<th></th>' : ''}</tr></thead><tbody>${lines}</tbody></table></div>
+          ${discount > 0 ? `<p class="hint">Below list price by ${money(discount)} in all.</p>` : ''}` : '<p class="empty">Nothing on the sale yet.</p>'}
+        ${open ? `<details style="margin-top:10px"><summary><b>Add something not in the list</b></summary>
+          <form data-form="saleline" style="margin-top:8px">
+            <div class="row"><label>Kind<select name="kind">${Object.entries(LINE_KIND).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select></label>
+              <label>Part number (optional)<input name="part_no" autocapitalize="characters"></label></div>
+            <div class="row"><label>Description<input name="description" required></label><label>Qty<input name="qty" inputmode="decimal" value="1"></label><label>Price each ($)<input name="price" inputmode="decimal" required></label></div>
+            <label class="chk"><input type="checkbox" name="taxable" checked> Taxable</label>
+            <button>Add to sale</button></form></details>` : ''}
+      </div>
+    </div><div>
+      <div class="panel"><h3>3. Sales tax</h3>
+        <div class="status-btns">${taxBtn('tax')}${taxBtn('ag')}${taxBtn('exempt')}</div>
+        ${s.tax_mode === 'ag' ? `<p class="hint">Ag/Timber number <b class="mono">${esc(s.ag_number)}</b>${s.ag_expired_ok ? ' · <b style="color:var(--cr)">card was expired; used anyway</b>' : ''}</p>` : ''}
+        ${s.tax_mode === 'exempt' ? `<p class="hint">Reason: ${esc(s.exempt_note)}</p>` : ''}
+        ${open && agExpired && s.tax_mode !== 'ag' ? `<div class="warn c-r"><b>Ag/Timber card expired ${fmtDate(s.customer_ag_expires)}.</b> Ask for the renewed card.
+          <div class="acts" style="justify-content:flex-start;margin-top:6px"><button class="sm" data-act="taxmode" data-m="tax">Charge tax</button><button class="sm" data-act="agexpiredok">Use the card anyway (no tax)</button></div>
+          <p class="hint">Using an expired card is noted in the activity log.</p></div>` : ''}
+        <div id="exemptform"></div>
+      </div>
+      <div class="panel totals" style="margin-top:16px">
+        <dl><dt>Subtotal</dt><dd>${money(s.subtotal)}</dd>
+          <dt>Sales tax${s.tax_mode === 'tax' ? ` (${rate}% of ${money(s.taxable_sub)})` : ''}</dt><dd>${money(s.tax)}</dd>
+          <dt class="tt">Total</dt><dd class="tt">${money(s.total)}</dd>
+          ${s.paid ? `<dt>Paid so far</dt><dd>${money(s.paid)}</dd>` : ''}</dl>
+        ${open ? `<div class="due ${s.balance > 0 ? 'c-o' : 'c-g'}">${s.balance > 0 ? `Still owed <b>${money(s.balance)}</b>` : 'Nothing owed'}</div>` : ''}
+      </div>
+      ${open ? `<div class="panel" style="margin-top:16px"><h3>4. Payment</h3>
+        ${s.balance > 0 ? `<div class="paybtns">${['cash', 'check', 'card', 'account'].map(m => `<button class="${PAY[m][1]}" data-act="paywith" data-m="${m}" aria-pressed="${payWith === m}">${PAY[m][0]}</button>`).join('')}</div>
+          <p class="hint" style="margin-top:8px">Other: <button class="sm" data-act="paywith" data-m="finance">Lender financing (Sheffield…)</button> <button class="sm" data-act="paywith" data-m="ach">ACH / bank transfer</button></p>
+          <div id="payform">${payWith ? payForm(payWith, s) : ''}</div>`
+          : s.lines.length ? '<button class="pri" data-act="salefinish">Finish sale (nothing to pay)</button>' : '<p class="empty">Add something first.</p>'}
+      </div>` : ''}
+      ${s.payments.length ? `<div class="panel" style="margin-top:16px"><h3>Payments</h3><div class="list">${s.payments.map(p => `<a href="#" data-act="noop" class="${PAY[p.method][1]}"><b>${PAY[p.method][0]} ${money(p.amount)}</b>
+          <span>${p.method === 'cash' && p.tendered > p.amount ? `Handed ${money(p.tendered)}, change ${money(p.tendered - p.amount)} · ` : ''}${p.check_no ? 'Check #' + esc(p.check_no) + ' · ' : ''}${p.ref ? 'Ref ' + esc(p.ref) + ' · ' : ''}${p.lender ? esc(p.lender) + (p.dealer_fee ? `, dealer fee ${money(p.dealer_fee)}` : '') + ' · ' : ''}${p.status === 'pending' ? (p.method === 'account' ? '<b>not paid yet</b> · ' : '<b>waiting on lender</b> · ') : ''}${esc(p.staff_name || '')}</span>
+          ${open ? `<button class="sm" data-act="paydel" data-id="${p.id}">Remove</button>` : ''}</a>`).join('')}</div></div>` : ''}
+      <div class="panel" style="margin-top:16px"><h3>Customer signature</h3>
+        ${s.signed ? `<img class="sigimg" src="/api/sales/${s.id}/signature?t=${Date.parse(s.signed_at)}" alt="Signature"><p class="hint">Signed by <b>${esc(s.signed_name)}</b> · ${fmtWhen(s.signed_at)}</p>` : '<p class="hint" style="margin-top:0">Needed to charge to their account. Optional for other sales.</p>'}
+        ${s.status !== 'void' ? `<div id="sigpad"></div><button data-act="signstart" id="signbtn">${s.signed ? 'Sign again' : 'Get signature'}</button>` : ''}
+      </div>
+      <div class="acts">${s.status !== 'void' ? '<button data-act="printreceipt">Print receipt</button>' : ''}
+        ${open || (s.status === 'paid' && isMgr()) ? '<button data-act="salevoid">Void sale</button>' : ''}</div>
+    </div></div>`);
+}
+
+function payForm(m, s) {
+  const bal = s.balance.toFixed(2);
+  const lenders = app.settings.lenders || [];
+  const amt = (label, v = bal) => `<label>${label}<input name="amount" inputmode="decimal" value="${v}" required class="money-in"></label>`;
+  const forms = {
+    cash: `${amt('Cash handed to you ($)')}<p class="hint">If they hand you more, the app shows the change to give back.</p>`,
+    check: `<div class="row">${amt('Check amount ($)')}<label>Check number<input name="check_no" inputmode="numeric"></label></div>`,
+    card: `<div class="warn c-p"><b>First run the card on the QuickBooks reader.</b> When it's approved, record it here. Never type the card number.</div>
+      <div class="row">${amt('Amount charged ($)')}<label>QuickBooks receipt or approval # (optional)<input name="ref" autocomplete="off"></label></div>`,
+    account: `<div class="warn c-o"><b>No money today.</b> The ${money(s.balance)} goes on ${esc(s.customer_name || 'the customer')}'s account to pay later.
+      ${s.customer_id ? '' : '<br><b>Pick the customer first.</b>'}${s.signed ? '' : '<br><b>The customer needs to sign below first.</b>'}</div>
+      <input type="hidden" name="amount" value="${bal}">`,
+    finance: `<div class="row"><label>Lender<select name="lender" required>${lenders.map(l => `<option>${esc(l)}</option>`).join('')}<option value="">Other (type below)</option></select></label>
+        <label>Other lender<input name="lender_other"></label></div>
+      <div class="row">${amt('Amount the lender is paying ($)')}<label>Dealer fee ($)<input name="dealer_fee" inputmode="decimal" value="0"></label><label>Lender approval or contract #<input name="ref"></label></div>
+      <p class="hint">The lender's money usually arrives by ACH in 3 to 4 days. Mark it received in <b>Owed to us</b>. It shows on the close-of-day report until then.</p>`,
+    ach: `<div class="row">${amt('Amount ($)')}<label>Reference (optional)<input name="ref"></label></div>`
+  };
+  return `<form data-form="pay" data-m="${m}" class="payform ${PAY[m][1]}"><h4>${PAY[m][0]}</h4>${forms[m]}
+    <p class="err" id="payerr"></p><button class="pri" style="min-height:54px;font-size:18px">${m === 'account' ? 'Charge to account' : 'Record ' + PAY[m][0].toLowerCase()}</button></form>`;
+}
+
+// Signature pad: finger, stylus or mouse
+function signaturePad() {
+  const s = app.cache.sale;
+  $('#signbtn').hidden = true;
+  $('#sigpad').innerHTML = `<p class="hint" style="margin-top:0">Hand the iPad to the customer. They sign with a finger in the box.</p>
+    <canvas id="sigc" width="700" height="220" aria-label="Sign here"></canvas>
+    <label>Name of the person signing<input id="signame" value="${esc(s.customer_name || '')}"></label>
+    <div class="acts" style="justify-content:flex-start"><button data-act="signclear">Clear</button><button data-act="signcancel">Cancel</button><button class="pri" data-act="signsave">Save signature</button></div>`;
+  const cv = $('#sigc'), ctx = cv.getContext('2d');
+  ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
+  let drawing = false, last = null;
+  cv.dataset.inked = '';
+  const pt = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+  cv.addEventListener('pointerdown', e => { drawing = true; last = pt(e); cv.setPointerCapture(e.pointerId); e.preventDefault(); });
+  cv.addEventListener('pointermove', e => {
+    if (!drawing) return;
+    const p = pt(e);
+    ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...p); ctx.stroke();
+    last = p; cv.dataset.inked = '1'; e.preventDefault();
+  });
+  const stop = () => { drawing = false; };
+  cv.addEventListener('pointerup', stop); cv.addEventListener('pointercancel', stop);
+}
+
+function receiptHtml(s) {
+  const S = app.settings.shop || {};
+  return `<div class="pr"><img class="plogo" src="/img/logo.jpg" alt=""><p class="pc">${esc(S.address)}<br>${esc(S.phone)}</p>
+    <h2>${s.status === 'void' ? 'VOID · ' : ''}Sale ${saleNo(s)}</h2><p>${fmtWhen(s.paid_at || s.created_at)}${s.created_by_name ? ' · ' + esc(s.created_by_name) : ''}</p>
+    ${s.customer_id ? `<p><b>${esc(s.customer_name)}</b>${s.customer_company ? '<br>' + esc(s.customer_company) : ''}<br>${esc(fmtPhone(s.customer_phone))}</p>` : ''}
+    ${s.wo_id ? `<p>Repair tag ${s.wo_tag} (repair #${s.wo_number})</p>` : ''}
+    <table>${s.lines.map(l => `<tr><td>${l.qty !== 1 ? l.qty + ' × ' : ''}${esc(l.description)}${l.part_no ? ' ' + esc(l.part_no) : ''}${l.serial ? '<br>Serial ' + esc(l.serial) : ''}</td><td class="n">${money(l.qty * l.price)}</td></tr>`).join('')}
+      <tr class="tt"><td>Subtotal</td><td class="n">${money(s.subtotal)}</td></tr>
+      <tr><td>${s.tax_mode === 'tax' ? `Sales tax ${Number(s.tax_rate)}%` : s.tax_mode === 'ag' ? `No tax: Ag/Timber ${esc(s.ag_number)}` : `No tax: ${esc(s.exempt_note)}`}</td><td class="n">${money(s.tax)}</td></tr>
+      <tr class="tt"><td>Total</td><td class="n">${money(s.total)}</td></tr>
+      ${s.payments.map(p => `<tr><td>${PAY[p.method][0]}${p.check_no ? ' #' + esc(p.check_no) : ''}${p.lender ? ' · ' + esc(p.lender) : ''}${p.method === 'account' ? ' (to pay later)' : ''}</td><td class="n">${money(p.amount)}</td></tr>${p.method === 'cash' && p.tendered > p.amount ? `<tr><td>Cash handed ${money(p.tendered)} · change</td><td class="n">${money(p.tendered - p.amount)}</td></tr>` : ''}`).join('')}
+      ${s.balance > 0 ? `<tr class="tt"><td>Still owed</td><td class="n">${money(s.balance)}</td></tr>` : ''}</table>
+    ${s.signed ? `<p style="margin-top:10px">Signed:</p><img src="/api/sales/${s.id}/signature" alt="" style="max-width:100%;border-bottom:1px solid #000"><p>${esc(s.signed_name)} · ${fmtWhen(s.signed_at)}</p>` : ''}
+    ${s.payments.some(p => p.method === 'account') ? '<p>I agree to pay the amount charged to my account.</p>' : ''}
+    <p class="pc" style="margin-top:12px">Thank you!<br>${esc(S.hours)}</p></div>`;
+}
+
+// ---------- Close the day ----------
+
+async function pageDay(date) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/sales');
+  const d = await GET('/day/' + (date || 'today'));
+  app.cache.day = d;
+  const m = d.money, t = d.totals, c = d.close;
+  const cashIn = m.cash + m.paid_off_cash;
+  const checksIn = m.check + m.paid_off_check;
+  const os = c ? c.over_short : 0;
+  const osc = !c ? '' : os === 0 ? 'c-g' : os < 0 ? 'c-r' : 'c-y';
+  frame('#/sales', `${salesNav('#/day')}
+    <div class="bar"><h2 style="font-size:21px">Close of day · ${fmtDate(d.date)}</h2>
+      <label style="display:flex;gap:8px;align-items:center">Another day <input type="date" value="${d.date}" max="${today()}" data-act-change="daypick" style="width:auto"></label>
+      <button data-act="printday">Print report</button></div>
+    ${d.open_sales ? `<div class="warn c-o"><b>${d.open_sales} sale${d.open_sales === 1 ? ' is' : 's are'} not finished.</b> Finish or void ${d.open_sales === 1 ? 'it' : 'them'} before counting: <a href="#/sales/open">see them</a>.</div>` : ''}
+    <div class="grid2"><div>
+      <div class="panel"><h3>Sales</h3><dl class="sum">
+        <dt>Sales finished</dt><dd>${t.count} · <b>${money(t.sales)}</b></dd>
+        <dt>Sales tax collected</dt><dd>${money(t.tax)} on ${money(t.taxable)}</dd>
+        <dt>Ag/Timber sales (no tax)</dt><dd>${money(t.ag_exempt)}</dd>
+        <dt>Other no-tax sales</dt><dd>${money(t.other_exempt)}</dd>
+        ${t.voids ? `<dt>Voided</dt><dd>${t.voids}</dd>` : ''}</dl></div>
+      <div class="panel" style="margin-top:16px"><h3>How it was paid</h3><dl class="sum daymoney">
+        <dt>${pill(PAY.cash)}</dt><dd>${money(m.cash)}${m.paid_off_cash ? ` + ${money(m.paid_off_cash)} paid on accounts` : ''}</dd>
+        <dt>${pill(PAY.check)}</dt><dd>${money(m.check)}${m.paid_off_check ? ` + ${money(m.paid_off_check)} paid on accounts` : ''}</dd>
+        <dt>${pill(PAY.card)}</dt><dd>${money(m.card + m.paid_off_card)} <small class="mut">(QuickBooks deposits this)</small></dd>
+        ${m.ach || m.paid_off_ach ? `<dt>${pill(PAY.ach)}</dt><dd>${money(m.ach + m.paid_off_ach)}</dd>` : ''}
+        <dt>${pill(PAY.account)}</dt><dd>${money(m.account)} <small class="mut">charged to accounts today</small></dd>
+        <dt>${pill(PAY.finance)}</dt><dd>${money(m.finance)}${m.dealer_fee ? ` · dealer fees ${money(m.dealer_fee)}` : ''} <small class="mut">waiting on the lender's ACH</small></dd>
+        ${m.lender_received ? `<dt>Lender money arrived</dt><dd>${money(m.lender_received)}</dd>` : ''}
+      </dl><p class="hint">Charges and lender money are not in the drawer. See <a href="#/owed">Owed to us</a>.</p></div>
+      ${d.checks.length ? `<div class="panel" style="margin-top:16px"><h3>Checks in the drawer</h3><table class="wtbl"><tbody>${d.checks.map(k => `<tr><td>${k.check_no ? '#' + esc(k.check_no) : 'no #'}</td><td>${esc(k.customer_name || 'Walk-in')} · S-${k.sale_number}</td><td class="n">${money(k.amount)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      <div class="panel" style="margin-top:16px"><h3>Sales list</h3><div class="list">${d.sales.map(saleRow).join('') || '<p class="empty">No sales.</p>'}</div></div>
+    </div><div>
+      ${c ? `<div class="panel"><h3>Closed by ${esc(c.closed_by_name || '')} · ${fmtWhen(c.closed_at)}</h3>
+          <div class="due ${osc}">${os === 0 ? 'Drawer is right on' : os < 0 ? `Short <b>${money(-os)}</b>` : `Over <b>${money(os)}</b>`}</div>
+          <dl class="sum"><dt>Cash counted</dt><dd>${money(c.cash_counted)} (expected ${money(c.cash_expected)})</dd>
+            <dt>Checks counted</dt><dd>${money(c.checks_counted)} (expected ${money(c.checks_expected)})</dd>
+            <dt>Left in drawer</dt><dd>${money(c.float_amount)}</dd></dl>
+          <div class="warn c-b"><b>Deposit bag for ${fmtDate(d.date)}:</b> cash ${money(c.deposit_cash)} + checks ${money(c.deposit_checks)} = <b>${money(c.deposit_cash + c.deposit_checks)}</b>
+            <br>${c.deposit_id ? `Deposited at the bank ${fmtDate(c.deposited_on)}.` : 'Not at the bank yet. Mark it in <a href="#/deposits">Deposits</a> when it goes.'}</div>
+          ${c.notes ? `<div class="note">${esc(c.notes)}</div>` : ''}
+          ${!c.deposit_id && isMgr() ? '<button data-act="recount">Recount (manager)</button>' : ''}</div><div id="recount"></div>` : closeForm(d, cashIn, checksIn)}
+    </div></div>`);
+}
+
+function closeForm(d, cashIn, checksIn) {
+  const c = d.close;
+  return `<form class="panel form" data-form="dayclose" style="max-width:none"><h3>Count the drawer</h3>
+    <dl class="sum"><dt>Start of day (kept in drawer)</dt><dd>${money(d.float)}</dd><dt>+ Cash taken today</dt><dd>${money(cashIn)}</dd>
+      <dt><b>Cash that should be there</b></dt><dd><b>${money(d.float + cashIn)}</b></dd><dt><b>Checks that should be there</b></dt><dd><b>${money(checksIn)}</b> (${d.checks.length})</dd></dl>
+    <div class="row"><label>Cash counted, all of it ($)<input name="cash_counted" inputmode="decimal" required class="money-in" value="${c ? c.cash_counted : ''}"></label>
+      <label>Checks counted, total ($)<input name="checks_counted" inputmode="decimal" class="money-in" value="${c ? c.checks_counted : ''}"></label></div>
+    <div class="row"><label>Number of checks<input name="check_count" inputmode="numeric" value="${c ? c.check_count : d.checks.length}"></label>
+      <label>Leave in the drawer ($)<input name="float_amount" inputmode="decimal" value="${d.float}"></label></div>
+    <label>Notes (anything off?)<textarea name="notes">${c ? esc(c.notes) : ''}</textarea></label>
+    <p class="hint">The app keeps ${money(d.float)} in the drawer and puts the rest of the cash and all checks in the deposit bag. The bag can sit a day or two: mark it in <b>Deposits</b> when it goes to the bank.</p>
+    <p class="err" id="err"></p><button class="pri" style="min-height:56px;font-size:18px">Close the day</button></form>`;
+}
+
+function dayPrint(d) {
+  const m = d.money, t = d.totals, c = d.close, S = app.settings.shop || {};
+  const row = (a, b) => `<tr><td>${a}</td><td class="n">${b}</td></tr>`;
+  return `<div class="pr"><h2 class="pc">${esc(S.name || 'Brenham Repair Center')}</h2><h2>Close of day · ${fmtDate(d.date)}</h2>
+    <table>${row('Sales finished', t.count)}${row('Sales total', money(t.sales))}${row('Sales tax collected', money(t.tax))}${row('Ag/Timber (no tax)', money(t.ag_exempt))}${row('Other no-tax', money(t.other_exempt))}
+    <tr class="tt"><td>Payments</td><td></td></tr>${row('Cash', money(m.cash + m.paid_off_cash))}${row('Checks', money(m.check + m.paid_off_check))}${row('Card (QuickBooks)', money(m.card + m.paid_off_card))}
+    ${m.ach || m.paid_off_ach ? row('ACH', money(m.ach + m.paid_off_ach)) : ''}${row('Charged to accounts', money(m.account))}${row('Lender financing (pending)', money(m.finance))}${m.dealer_fee ? row('Dealer fees', money(m.dealer_fee)) : ''}${m.lender_received ? row('Lender money arrived', money(m.lender_received)) : ''}
+    ${c ? `<tr class="tt"><td>Drawer</td><td></td></tr>${row('Cash expected', money(c.cash_expected))}${row('Cash counted', money(c.cash_counted))}${row('Checks expected', money(c.checks_expected))}${row('Checks counted', money(c.checks_counted) + ` (${c.check_count})`)}
+      ${row(c.over_short < 0 ? 'SHORT' : c.over_short > 0 ? 'OVER' : 'Over / short', money(Math.abs(c.over_short)))}${row('Left in drawer', money(c.float_amount))}
+      <tr class="tt"><td>Deposit bag</td><td class="n">${money(c.deposit_cash + c.deposit_checks)}</td></tr>${row('Cash', money(c.deposit_cash))}${row('Checks', money(c.deposit_checks))}` : '<tr class="tt"><td>Drawer not counted yet</td><td></td></tr>'}</table>
+    ${d.checks.length ? `<h2>Checks</h2><table>${d.checks.map(k => row(`${k.check_no ? '#' + esc(k.check_no) + ' ' : ''}${esc(k.customer_name || 'Walk-in')}`, money(k.amount))).join('')}</table>` : ''}
+    ${c ? `<p>Closed by ${esc(c.closed_by_name || '')} · ${fmtWhen(c.closed_at)}</p>${c.notes ? `<p>${esc(c.notes)}</p>` : ''}` : ''}
+    <p style="margin-top:24px">Bag counted again by: ______________________ Date: ________</p></div>`;
+}
+
+// ---------- Deposits ----------
+
+async function pageDeposits() {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/sales');
+  const { bags, done } = await GET('/deposits');
+  const total = bags.reduce((t, b) => t + b.deposit_cash + b.deposit_checks, 0);
+  frame('#/sales', `${salesNav('#/deposits')}
+    <form class="panel form" data-form="deposit" style="max-width:none"><h3>Bags waiting to go to the bank</h3>
+      ${bags.length ? `<p class="hint" style="margin-top:0">Recount the bags, tick the ones going to the bank together, and save. ${isMgr() ? '' : 'A manager marks deposits.'}</p>
+        <div class="list">${bags.map(b => `<label class="bagrow c-b"><input type="checkbox" name="bag_${b.id}" ${isMgr() ? 'checked' : 'disabled'}>
+          <b>${fmtDate(b.business_date)}</b><span>cash ${money(b.deposit_cash)} + checks ${money(b.deposit_checks)} (${b.check_count}) = <b>${money(b.deposit_cash + b.deposit_checks)}</b>${b.over_short ? ` · drawer ${b.over_short < 0 ? 'short' : 'over'} ${money(Math.abs(b.over_short))}` : ''}</span></label>`).join('')}</div>
+        <p>All bags: <b>${money(total)}</b></p>
+        ${isMgr() ? `<div class="row"><label>Date deposited<input type="date" name="deposited_on" value="${today()}" max="${today()}"></label><label>Notes (optional)<input name="notes"></label></div>
+          <p class="err" id="err"></p><button class="pri">Mark deposited at the bank</button>` : ''}` : '<p class="empty">No bags waiting. Days show up here after they are closed.</p>'}
+    </form>
+    <div class="panel" style="margin-top:16px"><h3>Deposits made</h3>
+      ${done.length ? `<div class="scroll"><table class="wtbl"><thead><tr><th>Bank date</th><th>Days in it</th><th class="n">Cash</th><th class="n">Checks</th><th class="n">Total</th><th>By</th></tr></thead><tbody>
+        ${done.map(x => `<tr><td>${fmtDate(x.deposited_on)}</td><td>${esc(x.days || '')}</td><td class="n">${money(x.cash)}</td><td class="n">${money(x.checks)}</td><td class="n"><b>${money(x.cash + x.checks)}</b></td><td>${esc(x.created_by_name || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">None yet.</p>'}
+    </div>`);
+}
+
+// ---------- Owed to us: charge accounts and lenders ----------
+
+async function pageOwed() {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/sales');
+  const list = await GET('/receivables');
+  app.cache.owed = list;
+  const acct = list.filter(p => p.method === 'account');
+  const fin = list.filter(p => p.method !== 'account');
+  const age = p => daysSince(p.created_at);
+  // One line per customer, oldest first
+  const byCust = {};
+  for (const p of acct) (byCust[p.customer_id] = byCust[p.customer_id] || { name: p.customer_name, company: p.customer_company, phone: p.customer_phone, id: p.customer_id, rows: [] }).rows.push(p);
+  frame('#/sales', `${salesNav('#/owed')}
+    <div class="grid2"><div class="panel"><h3>Charged to accounts · ${money(acct.reduce((t, p) => t + p.amount, 0))}</h3>
+      ${Object.values(byCust).map(cu => `<div class="owedcust"><p><a href="#/customer/${cu.id}"><b>${esc(cu.name)}</b></a>${cu.company ? ' · ' + esc(cu.company) : ''} · ${esc(fmtPhone(cu.phone))} · owes <b>${money(cu.rows.reduce((t, p) => t + p.amount, 0))}</b></p>
+        <div class="list">${cu.rows.map(p => `<a href="#/sale/${p.sale_id}" class="${age(p) > 60 ? 'c-r' : age(p) > 30 ? 'c-y' : 'c-o'}"><b>S-${p.sale_number} · ${money(p.amount)}</b><span>${fmtDate(p.sale_date)} · ${age(p)} days</span>
+          <span class="btnlink" data-act="owedpay" data-id="${p.id}">Paid</span></a>`).join('')}</div></div>`).join('') || '<p class="empty">Nobody owes on account.</p>'}
+      <p class="hint">Gold: over 30 days. Red: over 60 days.</p></div>
+    <div class="panel"><h3>Lender financing waiting · ${money(fin.reduce((t, p) => t + p.amount - p.dealer_fee, 0))}</h3>
+      ${fin.length ? `<div class="list">${fin.map(p => `<a href="#/sale/${p.sale_id}" class="${age(p) > 7 ? 'c-r' : 'c-y'}"><b>${esc(p.lender || PAY[p.method][0])} · ${esc(p.customer_name || '')}</b>
+        <span>S-${p.sale_number} · ${money(p.amount)}${p.dealer_fee ? ` − fee ${money(p.dealer_fee)} = <b>${money(p.amount - p.dealer_fee)}</b> expected` : ''} · ${age(p)} days</span>
+        <span class="btnlink" data-act="owedpay" data-id="${p.id}">Money arrived</span></a>`).join('')}</div>` : '<p class="empty">Nothing waiting on lenders.</p>'}
+      <p class="hint">Red: more than 7 days. Call the lender.</p></div></div>
+    <div id="owedform"></div>`);
+}
+
+function owedForm(p) {
+  const fin = p.method === 'finance';
+  return `<form class="panel form" data-form="owedpaid" data-id="${p.id}" style="margin-top:16px"><h3>${fin ? `${esc(p.lender)} money arrived` : `${esc(p.customer_name)} paid S-${p.sale_number}`}</h3>
+    ${fin ? '' : `<label>How did they pay?</label><div class="paybtns" style="margin:6px 0 10px">${['cash', 'check', 'card'].map((m, i) => `<label class="chk ${PAY[m][1]} radiobtn"><input type="radio" name="how" value="${m}" ${i === 0 ? 'checked' : ''}> ${PAY[m][0]}</label>`).join('')}</div>`}
+    <div class="row"><label>Amount ($)<input name="received_amount" inputmode="decimal" value="${(p.amount - p.dealer_fee).toFixed(2)}" ${fin ? '' : 'readonly'}></label>
+      <label>Date<input type="date" name="received_on" value="${today()}" max="${today()}"></label>
+      <label>${fin ? 'ACH reference' : 'Check # or card receipt #'} (optional)<input name="ref"></label></div>
+    ${fin ? '' : '<p class="hint">Cash and checks go in today\'s drawer count. Run cards on the QuickBooks reader first.</p>'}
+    <p class="err" id="err"></p><div class="acts" style="justify-content:flex-start"><button class="pri">Save</button><button type="button" data-act="owedcancel">Cancel</button></div></form>`;
+}
+
+// ---------- Inventory ----------
+
+async function pageInventory(filter) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/sales');
+  const list = await GET('/items' + (filter === 'low' ? '?low=1' : ''));
+  frame('#/sales', `${salesNav('#/inventory')}
+    <div class="bar"><label style="flex:1">Search by part number, barcode, name or brand<input id="invq" data-act-input="invfind" autocomplete="off"></label>
+      <div class="subnav" style="margin:0"><a href="#/inventory" ${filter !== 'low' ? 'aria-current="page"' : ''}>Recent</a><a href="#/inventory/low" ${filter === 'low' ? 'aria-current="page"' : ''}>Low stock</a></div>
+      ${isMgr() ? '<button class="pri" data-act="itemedit" data-id="">+ Add an item</button>' : ''}</div>
+    <div id="itemform"></div>
+    <div id="invlist" class="list">${invRows(list)}</div>
+    <p class="hint">${isMgr() ? 'Tap an item to change its price or count. ' : ''}Bringing in the Flyntlok parts list and supplier price files comes next.</p>`);
+}
+const invRows = list => list.map(i => {
+  const low = i.reorder_at > 0 && i.on_hand <= i.reorder_at;
+  return `<a href="#" data-act="${isMgr() ? 'itemedit' : 'noop'}" data-id="${i.id}" class="${low ? 'c-r' : i.category === 'equipment' ? 'c-g' : 'c-b'}"><b>${i.part_no ? `<span class="mono">${esc(i.part_no)}</span> · ` : ''}${esc([i.brand, i.description].filter(Boolean).join(' '))}</b>
+    <span>${money(i.list_price)} · ${i.on_hand} on hand${low ? ' · <b>reorder</b>' : ''}${i.taxable ? '' : ' · no tax'}</span></a>`;
+}).join('') || '<p class="empty">No items found.</p>';
+
+function itemForm(i) {
+  const v = i || { category: 'part', taxable: true, active: true, list_price: 0, cost: 0, on_hand: 0, reorder_at: 0 };
+  return `<form class="form" data-form="item" data-id="${i ? i.id : ''}" style="margin:0 0 16px;max-width:none"><fieldset><legend>${i ? 'Edit item' : 'Add an item'}</legend>
+    <div class="row"><label>Kind<select name="category">${Object.entries(ITEM_KIND).map(([k, t]) => `<option value="${k}" ${v.category === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label>Brand<input name="brand" list="brands3" value="${esc(v.brand)}"></label><label>Part number<input name="part_no" value="${esc(v.part_no)}" autocapitalize="characters"></label></div>
+    <div class="row"><label>Description<input name="description" required value="${esc(v.description)}"></label><label>Barcode (scan into this box)<input name="barcode" value="${esc(v.barcode)}"></label></div>
+    <div class="row"><label>List price ($)<input name="list_price" inputmode="decimal" value="${v.list_price}"></label><label>Our cost ($)<input name="cost" inputmode="decimal" value="${v.cost}"></label>
+      <label>On hand<input name="on_hand" inputmode="decimal" value="${v.on_hand}"></label><label>Reorder when down to<input name="reorder_at" inputmode="decimal" value="${v.reorder_at}"></label></div>
+    <label class="chk"><input type="checkbox" name="taxable" ${v.taxable ? 'checked' : ''}> Taxable</label>
+    ${i ? `<label class="chk"><input type="checkbox" name="active" ${v.active ? 'checked' : ''}> Still selling it</label>` : ''}
+    <datalist id="brands3">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
+    <p class="err" id="err"></p><div class="acts"><button type="button" data-act="itemcancel">Cancel</button><button class="pri">Save item</button></div></fieldset></form>`;
+}
+
+// ---------- Customer page: purchases and what they owe ----------
+
+async function customerSalesPanel(c) {
+  if (!isCounter()) return;
+  const box = $('#custsales');
+  if (!box) return;
+  try {
+    const [sales, owed] = await Promise.all([GET('/sales?which=customer&customer_id=' + c.id), GET('/receivables?customer_id=' + c.id)]);
+    if (!document.contains(box)) return;
+    const acct = owed.filter(p => p.method === 'account');
+    box.innerHTML = `${acct.length ? `<div class="warn c-o"><b>Owes ${money(acct.reduce((t, p) => t + p.amount, 0))} on account</b> (${acct.length} charge${acct.length === 1 ? '' : 's'}). <a href="#/owed">See charges</a></div>` : ''}
+      <div class="panel" style="margin-top:16px"><h3>Purchases</h3>${sales.length ? `<div class="list">${sales.map(saleRow).join('')}</div>` : '<p class="empty">No sales yet.</p>'}
+      <div class="acts" style="justify-content:flex-start"><button data-act="newsale" data-cust="${c.id}">+ New sale for ${esc(c.name)}</button></div></div>`;
+  } catch (e) { oops(e); }
+}
+
+// ---------- Taps, forms, typing ----------
+
+const saveSale = async (fn, keepPay) => {
+  try { const s = await fn(); renderSale(s, keepPay); return s; } catch (e) { oops(e); }
+};
+
+Object.assign(ACT, {
+  noop: () => {},
+  newsale: async d => {
+    try { const s = await POST('/sales', { customer_id: d.cust ? Number(d.cust) : null }); location.hash = '#/sale/' + s.id; } catch (e) { oops(e); }
+  },
+  checkout: async () => {
+    const w = app.cache.wo;
+    try { const s = await POST(`/work-orders/${w.id}/checkout`); location.hash = '#/sale/' + s.id; } catch (e) { oops(e); }
+  },
+  salecust: d => saveSale(() => PATCH('/sales/' + app.cache.sale.id, { customer_id: d.id ? Number(d.id) : null, tax_mode: 'tax' })),
+  taxmode: d => {
+    const s = app.cache.sale;
+    if (d.m === 'exempt') {
+      $('#exemptform').innerHTML = `<form data-form="exempt" style="margin-top:10px"><label>Why no tax? (resale certificate, church, school…)<input name="exempt_note" required value="${esc(s.exempt_note)}"></label>
+        <p class="hint">Keep the exemption certificate on file.</p><button class="pri">Use this exemption</button></form>`;
+      return $('#exemptform input').focus();
+    }
+    if (d.m === 'ag' && s.ag_status === 'expired') {
+      $('#exemptform').innerHTML = `<div class="warn c-r"><b>This customer's Ag/Timber card expired ${fmtDate(s.customer_ag_expires)}.</b>
+        <div class="acts" style="justify-content:flex-start;margin-top:6px"><button class="sm" data-act="taxmode" data-m="tax">Charge tax</button><button class="sm" data-act="agexpiredok">Use the card anyway (no tax)</button></div></div>`;
+      return;
+    }
+    saveSale(() => PATCH('/sales/' + s.id, { tax_mode: d.m }));
+  },
+  agexpiredok: () => saveSale(() => PATCH('/sales/' + app.cache.sale.id, { tax_mode: 'ag', ag_expired_ok: true })),
+  additem: d => saveSale(() => POST(`/sales/${app.cache.sale.id}/lines`, { item_id: Number(d.id) })).then(() => $('#itemq')?.focus()),
+  'saleline-del': d => saveSale(() => api('DELETE', '/sale-lines/' + d.id)),
+  paywith: d => {
+    renderSale(app.cache.sale, d.m);
+    const f = $('#payform input:not([type=hidden])');
+    if (f) { f.focus(); f.select(); }
+    $('#payform')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  },
+  paydel: async d => { if (confirm('Remove this payment?')) await saveSale(() => api('DELETE', '/payments/' + d.id)); },
+  salefinish: () => saveSale(() => POST(`/sales/${app.cache.sale.id}/finish`)),
+  salevoid: async () => {
+    const reason = prompt('Why is this sale being voided?');
+    if (!reason) return;
+    await saveSale(() => POST(`/sales/${app.cache.sale.id}/void`, { reason }));
+  },
+  printreceipt: () => printDoc(receiptHtml(app.cache.sale)),
+  signstart: () => signaturePad(),
+  signclear: () => { const cv = $('#sigc'); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); cv.dataset.inked = ''; },
+  signcancel: () => renderSale(app.cache.sale),
+  signsave: async () => {
+    const cv = $('#sigc');
+    if (!cv.dataset.inked) return toast('Sign in the box first.');
+    const name = $('#signame').value.trim();
+    if (!name) return toast('Type the name of the person signing.');
+    const s = await saveSale(() => PUT(`/sales/${app.cache.sale.id}/signature`, { name, data: cv.toDataURL('image/png').split(',')[1] }));
+    if (s) toast('Signature saved');
+  },
+  printday: () => printDoc(dayPrint(app.cache.day)),
+  recount: () => { $('#recount').innerHTML = closeForm(app.cache.day, app.cache.day.money.cash + app.cache.day.money.paid_off_cash, app.cache.day.money.check + app.cache.day.money.paid_off_check); },
+  owedpay: d => {
+    const p = app.cache.owed.find(x => x.id === Number(d.id));
+    $('#owedform').innerHTML = owedForm(p);
+    $('#owedform').scrollIntoView({ behavior: 'smooth' });
+  },
+  owedcancel: () => { $('#owedform').innerHTML = ''; },
+  itemedit: async d => {
+    let it = null;
+    if (d.id) { try { it = await GET('/items/' + d.id); } catch (e) { return oops(e); } }
+    $('#itemform').innerHTML = itemForm(it);
+    $('#itemform').scrollIntoView({ behavior: 'smooth' });
+    $('#itemform input[name=description]')?.focus();
+  },
+  itemcancel: () => { $('#itemform').innerHTML = ''; }
+});
+
+Object.assign(FORM, {
+  salefind: async f => {
+    const out = $('#salefound');
+    const q = (f.q || '').trim().replace(/^s-/i, '');
+    if (!q) { out.innerHTML = ''; return; }
+    try { const list = await GET('/sales?which=search&q=' + encodeURIComponent(q)); out.innerHTML = list.map(saleRow).join('') || `<p class="empty">No sale found for "${esc(q)}".</p>`; } catch (e) { oops(e); }
+  },
+  saleline: (f, form) => saveSale(() => POST(`/sales/${app.cache.sale.id}/lines`, { ...f, taxable: !!f.taxable })).then(s => { if (s) form.reset?.(); }),
+  exempt: f => saveSale(() => PATCH('/sales/' + app.cache.sale.id, { tax_mode: 'exempt', exempt_note: f.exempt_note })),
+  pay: async (f, form) => {
+    const m = form.dataset.m;
+    const s = app.cache.sale;
+    if (m === 'finance') f.lender = f.lender || f.lender_other;
+    const btn = form.querySelector('button.pri'); btn.disabled = true;
+    try {
+      const out = await POST(`/sales/${s.id}/payments`, { ...f, method: m });
+      renderSale(out);
+      if (out.change > 0) {
+        $('#main').insertAdjacentHTML('afterbegin', `<div class="change">Give back change: <b>${money(out.change)}</b></div>`);
+        window.scrollTo(0, 0);
+      } else toast(out.status === 'paid' ? 'Paid in full' : `${PAY[m][0]} recorded`);
+    } catch (e) { $('#payerr').textContent = e.message; btn.disabled = false; }
+  },
+  dayclose: async f => {
+    const d = app.cache.day;
+    try { await POST(`/day/${d.date}/close`, f); toast('Day closed'); refresh(); } catch (e) { $('#err').textContent = e.message; }
+  },
+  deposit: async f => {
+    const ids = Object.keys(f).filter(k => k.startsWith('bag_') && f[k]).map(k => Number(k.slice(4)));
+    if (!ids.length) { $('#err').textContent = 'Tick the days going to the bank.'; return; }
+    try { const d = await POST('/deposits', { close_ids: ids, deposited_on: f.deposited_on, notes: f.notes }); toast(`Deposit saved: ${money(d.cash + d.checks)}`); refresh(); } catch (e) { $('#err').textContent = e.message; }
+  },
+  owedpaid: async (f, form) => {
+    try { await POST(`/payments/${form.dataset.id}/received`, f); toast('Marked paid'); refresh(); } catch (e) { $('#err').textContent = e.message; }
+  },
+  item: async (f, form) => {
+    const id = form.dataset.id;
+    const body = { ...f, taxable: !!f.taxable };
+    if (id) body.active = !!f.active;
+    try { await (id ? PATCH('/items/' + id, body) : POST('/items', body)); toast('Item saved'); refresh(); } catch (e) { $('#err').textContent = e.message; }
+  }
+});
+
+let itemT;
+document.addEventListener('input', e => {
+  const t = e.target.dataset.actInput;
+  if (t === 'salecustsearch') customerSearch(e.target, '#scresults', c => `<button class="sm pri" data-act="salecust" data-id="${c.id}">Pick</button>`);
+  if (t === 'itemfind') {
+    clearTimeout(itemT);
+    const qv = e.target.value.trim();
+    itemT = setTimeout(async () => {
+      const out = $('#itemresults');
+      if (!out) return;
+      if (qv.length < 2) { out.innerHTML = ''; return; }
+      try {
+        const list = await GET('/items?q=' + encodeURIComponent(qv));
+        if ($('#itemq')?.value.trim() !== qv) return;
+        app.cache.itemHits = list;
+        out.innerHTML = list.length ? list.slice(0, 10).map(i => `<div><p><b>${esc([i.brand, i.description].filter(Boolean).join(' '))}</b><small>${i.part_no ? esc(i.part_no) + ' · ' : ''}${money(i.list_price)} · ${i.on_hand} on hand</small></p>
+          <button class="sm pri" data-act="additem" data-id="${i.id}">Add</button></div>`).join('')
+          : '<p class="empty">Not in the list. Use <b>Add something not in the list</b> below.</p>';
+      } catch (er) { oops(er); }
+    }, 200);
+  }
+  if (t === 'invfind') {
+    clearTimeout(itemT);
+    const qv = e.target.value.trim();
+    itemT = setTimeout(async () => { try { const l = await GET('/items' + (qv ? '?q=' + encodeURIComponent(qv) : '')); app.cache.items = l; $('#invlist').innerHTML = invRows(l); } catch (er) { oops(er); } }, 250);
+  }
+});
+
+// Barcode scanners type the code and press Enter: add the exact match right away
+document.addEventListener('keydown', async e => {
+  if (e.key !== 'Enter' || e.target.id !== 'itemq') return;
+  e.preventDefault();
+  const qv = e.target.value.trim();
+  if (!qv) return;
+  clearTimeout(itemT);
+  try {
+    const list = await GET('/items?q=' + encodeURIComponent(qv));
+    const exact = list.filter(i => i.barcode === qv || i.part_no.toLowerCase() === qv.toLowerCase());
+    const pick = exact.length === 1 ? exact[0] : list.length === 1 ? list[0] : null;
+    if (pick) { await ACT.additem({ id: pick.id }); toast('Added ' + pick.description); }
+    else toast(list.length ? 'More than one match. Tap the right one.' : 'Not found');
+  } catch (er) { oops(er); }
+});
+
+document.addEventListener('change', e => {
+  const t = e.target.dataset.actChange;
+  const id = e.target.dataset.id;
+  if (t === 'lineqty') saveSale(() => PATCH('/sale-lines/' + id, { qty: e.target.value }));
+  if (t === 'lineprice') saveSale(() => PATCH('/sale-lines/' + id, { price: e.target.value }));
+  if (t === 'lineserial') saveSale(() => PATCH('/sale-lines/' + id, { serial: e.target.value }));
+  if (t === 'daypick' && e.target.value) location.hash = '#/day/' + e.target.value;
+});

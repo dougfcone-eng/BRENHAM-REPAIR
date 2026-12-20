@@ -626,7 +626,7 @@ r.get('/settings', wrap(async (_req, res) => {
   res.json(Object.fromEntries(rows.map(x => [x.key, x.value])));
 }));
 
-const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes'];
+const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders'];
 r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
   const b = req.body || {};
   for (const key of Object.keys(b)) {
@@ -645,7 +645,9 @@ r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
       v = Object.fromEntries(Object.entries(v || {}).map(([k2, u]) => [str(k2, 40), str(u, 300)]).filter(([k2]) => k2));
       for (const u of Object.values(v)) if (u && !/^https:\/\//i.test(u)) throw new Bad('Website addresses must start with https://');
     }
-    if (key === 'warranty_labor_rate' || key === 'idle_lock_minutes') v = Math.max(0, Number(v) || 0);
+    if (key === 'warranty_labor_rate' || key === 'idle_lock_minutes' || key === 'drawer_float') v = Math.max(0, Number(v) || 0);
+    if (key === 'sales_tax_rate') { v = Number(v); if (!(v >= 0 && v < 20)) throw new Bad('Sales tax rate looks wrong. Type it as a percent, like 8.25.'); }
+    if (key === 'lenders') v = (Array.isArray(v) ? v : []).map(x => str(x, 80)).filter(Boolean);
     await db.q('INSERT INTO settings(key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify(v)]);
   }
   await log(req.staff.id, 'settings', Object.keys(b).join(', '));
@@ -758,6 +760,12 @@ r.get('/export', auth.requireRole('owner'), wrap(async (req, res) => {
     wo_lines: await db.all('SELECT * FROM wo_lines ORDER BY id'),
     wo_events: await db.all('SELECT * FROM wo_events ORDER BY id'),
     warranty_claims: await db.all('SELECT * FROM warranty_claims ORDER BY id'),
+    items: await db.all('SELECT * FROM items ORDER BY id'),
+    sales: await db.all('SELECT id, number, customer_id, wo_id, status, tax_mode, tax_rate, ag_number, ag_expired_ok, exempt_note, notes, subtotal, taxable_sub, tax, total, created_by, created_at, paid_at, voided_at, void_reason, signed_name, signed_at FROM sales ORDER BY id'),
+    sale_lines: await db.all('SELECT * FROM sale_lines ORDER BY id'),
+    payments: await db.all('SELECT * FROM payments ORDER BY id'),
+    day_closes: await db.all('SELECT * FROM day_closes ORDER BY id'),
+    deposits: await db.all('SELECT * FROM deposits ORDER BY id'),
     settings: await db.all('SELECT * FROM settings')
   };
   await log(req.staff.id, 'export');
@@ -777,6 +785,8 @@ r.get('/audit', auth.requireRole('manager'), wrap(async (_req, res) => {
   res.json(await db.all(
     `SELECT a.*, s.name AS staff_name FROM audit_log a LEFT JOIN staff s ON s.id = a.staff_id ORDER BY a.at DESC LIMIT 300`));
 }));
+
+r.use(require('./sales')({ Bad, wrap, str, log, numOrNull, dateOrNull }));
 
 // Errors: friendly message for expected problems, plain "something went wrong" otherwise
 r.use((err, _req, res, _next) => {

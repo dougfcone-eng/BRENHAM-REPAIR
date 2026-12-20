@@ -171,13 +171,13 @@ function stopIdle() { clearInterval(idleT); }
 
 // ---------- Page frame ----------
 
-const NAV = [['#/', 'Home'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in'], ['#/customers', 'Customers'], ['#/warranty', 'Warranty'], ['#/settings', 'Settings']];
+const NAV = [['#/', 'Home'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in'], ['#/sales', 'Sales', 1], ['#/customers', 'Customers'], ['#/warranty', 'Warranty'], ['#/settings', 'Settings']];
 
 function frame(active, body) {
   $('#app').innerHTML = `${practiceBar()}<header><div class="wrap">
     <div class="top"><a href="#/">${logoBlock()}</a><div><h1>Shop system</h1><p>${esc(app.settings.shop?.address || '')}</p></div>
       <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span><button data-act="hardrefresh" aria-label="Refresh">↻ Refresh</button><button data-act="lock">Lock / switch person</button></div></div>
-    <nav aria-label="Main">${NAV.map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
+    <nav aria-label="Main">${NAV.filter(n => !n[2] || isCounter()).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
   </div></header><main class="wrap" id="main">${body}</main>`;
 }
 
@@ -202,6 +202,12 @@ async function route(keep) {
     if (page === 'warranty') return await pageClaims(id);
     if (page === 'claim') return await pageClaim(Number(id));
     if (page === 'settings') return await pageSettings(id || 'me');
+    if (page === 'sales') return await pageSales(id);
+    if (page === 'sale') return await pageSale(Number(id));
+    if (page === 'day') return await pageDay(id);
+    if (page === 'owed') return await pageOwed();
+    if (page === 'deposits') return await pageDeposits();
+    if (page === 'inventory') return await pageInventory(id);
     location.hash = '#/';
   } catch (e) {
     if (e === STALE) return;
@@ -234,14 +240,16 @@ async function pageHome() {
     </div>
     <div id="wofind" class="list" style="margin-bottom:16px"></div>
     <div class="home">
+      ${isCounter() ? `<a class="big c-g" href="#" data-act="newsale">New sale<small>Ring up parts, equipment or service</small></a>` : ''}
       <a class="big c-b" href="#/checkin">Check in a repair<small>Customer, machine, tag number</small></a>
       <a class="big c-y" href="#/repairs">Repair board<small><b>${wos.length}</b> machine${wos.length === 1 ? '' : 's'} in the shop${late ? ` · <b style="color:var(--cr)">${late} past promised date</b>` : ''}</small></a>
       <a class="big c-g" href="#/repairs/ready">Ready for pickup<small><b>${n('ready')}</b> waiting on the customer</small></a>
       <a class="big c-p" href="#/customers">Find a customer<small>Phone number, name or serial number</small></a>
       <a class="big c-o" href="#/warranty">Warranty claims<small><b>${toFile}</b> to submit · <b>${waiting}</b> waiting on manufacturer</small></a>
+      ${isCounter() ? `<a class="big c-r" href="#/day">Close the day<small>Count the drawer, deposit bag</small></a>` : ''}
       <a class="big c-n" href="#/settings">Settings<small>My PIN, add to this device, printing</small></a>
     </div>
-    <div class="note">Pilot: repairs, customers, Ag/Timber cards and warranty claims live here. Keep ringing up sales and payments in Flyntlok for now.</div>`);
+    <div class="note">Sales are new: while we run alongside Flyntlok, ask the manager which system to ring sales up in. QuickBooks sync comes next.</div>`);
   $('#tl')?.focus({ preventScroll: true });
 }
 
@@ -296,9 +304,10 @@ async function pageRepair(id) {
           <div class="status-btns">${Object.entries(STAT).filter(([k]) => k !== 'cancelled' && k !== 'picked_up').map(([k, m]) =>
             `<button class="${m[1]}" data-act="status" data-s="${k}" aria-pressed="${w.status === k}">${m[0]}</button>`).join('')}</div>
           ${open ? `<div class="acts" style="justify-content:flex-start">
-            <button class="pri" data-act="pickup">Customer picked it up</button>
+            ${isCounter() ? '<button class="pri" data-act="checkout">Check out and take payment</button>' : ''}
+            <button data-act="pickup">Picked up (charged in Flyntlok)</button>
             ${isCounter() ? '<button data-act="cancelwo">Cancel repair</button>' : ''}</div>
-            <p class="hint">Picking up frees tag ${w.tag} for the next machine. Charge the customer in Flyntlok during the pilot.</p>`
+            <p class="hint"><b>Check out</b> puts the parts and labor on a sale (warranty lines left off). When it's paid, the repair is marked picked up and tag ${w.tag} is free.</p>`
             : `<div class="note">${st[0]} ${fmtWhen(w.closed_at)}. <button class="sm" data-act="reopen">Reopen</button></div>`}
         </div>
         <form class="panel form" data-form="wo" style="margin-top:16px;max-width:none"><h3>Details</h3>
@@ -486,11 +495,13 @@ async function pageCustomer(id) {
         <div id="unitform"></div>
         <div class="acts" style="justify-content:flex-start"><button data-act="unitedit" data-id="">+ Add equipment</button></div>
       </div>
+      <div id="custsales"></div>
       <div class="panel" style="margin-top:16px"><h3>Repairs</h3>
         ${c.repairs.length ? `<div class="list">${c.repairs.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${w.tag}</b><span>${esc(w.unit_text)} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')}</div>` : '<p class="empty">No repairs yet.</p>'}
       </div>
       ${c.claims.length ? `<div class="panel" style="margin-top:16px"><h3>Warranty claims</h3><div class="list">${c.claims.map(k => `<a class="${CLAIM[k.status][1]}" href="#/claim/${k.id}"><b>W-${k.number} · ${esc(k.brand)} ${esc(k.model)}</b>${pill(CLAIM[k.status])}</a>`).join('')}</div></div>` : ''}
     </div></div>`);
+  customerSalesPanel(c);
 }
 
 function unitForm(u) {
@@ -646,6 +657,11 @@ async function pageSettings(tab) {
       <fieldset><legend>Reports</legend><label>Report emails (one per line, owner and manager)<textarea name="emails">${esc((S.report_emails || []).join('\n'))}</textarea></label>
         <p class="hint">Daily report emails start with the sales phase.</p></fieldset>
       <fieldset><legend>Shared devices</legend><label>Sign out after this many minutes with no use (0 = never)<input name="idle" inputmode="numeric" value="${S.idle_lock_minutes ?? 15}"></label></fieldset>
+      <fieldset><legend>Sales</legend>
+        <div class="row"><label>Sales tax rate (%)<input name="taxrate" inputmode="decimal" value="${S.sales_tax_rate ?? 8.25}"></label>
+          <label>Cash kept in the drawer ($)<input name="float" inputmode="decimal" value="${S.drawer_float ?? 200}"></label></div>
+        <label>Lenders (one per line)<textarea name="lenders">${esc((S.lenders || []).join('\n'))}</textarea></label>
+        <p class="hint">Brenham is 8.25% (6.25% state, 1.5% city, 0.5% county). Confirm with the accountant. A new rate applies to new sales.</p></fieldset>
       <fieldset><legend>Warranty labor rate</legend><label>Dollars per hour on claims<input name="rate" inputmode="decimal" value="${S.warranty_labor_rate ?? 0}"></label></fieldset>
       <p class="err" id="err"></p><button class="pri">Save</button>
       ${app.me.role === 'owner' ? `<fieldset style="margin-top:20px"><legend>Your own copy of the data</legend><p class="hint" style="margin-top:0">Render backs up the database every day. This also gives you a file you keep.</p><a class="btnlink" href="/api/export">Download all shop data</a></fieldset>` : ''}</form>`;
@@ -898,7 +914,8 @@ const FORM = {
     try {
       app.settings = await PUT('/settings', {
         tags: { min: Number(f.tmin), max: Number(f.tmax) }, report_emails: f.emails.split(/[\s,;]+/).filter(Boolean),
-        idle_lock_minutes: Number(f.idle), warranty_labor_rate: Number(f.rate)
+        idle_lock_minutes: Number(f.idle), warranty_labor_rate: Number(f.rate),
+        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
       });
       startIdle(); toast('Settings saved');
     } catch (e) { $('#err').textContent = e.message; }
@@ -917,7 +934,7 @@ document.addEventListener('click', e => {
   if (jump) { e.preventDefault(); location.hash = jump.dataset.href; return; }
   const el = e.target.closest('[data-act]');
   if (!el || el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'button') return;
-  if (el.tagName === 'A' || el.tagName === 'BUTTON') e.preventDefault();
+  if (el.tagName === 'A' || el.tagName === 'BUTTON' || el.closest('a')) e.preventDefault();
   const fn = ACT[el.dataset.act];
   if (fn) fn(el.dataset, el);
 });

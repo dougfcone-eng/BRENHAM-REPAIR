@@ -1,0 +1,588 @@
+'use strict';
+// Sales, payments, end-of-day drawer close, deposits, charge accounts and inventory.
+// Card payments are run on the QuickBooks Payments reader. This app keeps
+// only the amount and QuickBooks' reference, never a card number.
+const express = require('express');
+const db = require('./db');
+const auth = require('./auth');
+
+const TZ = 'America/Chicago';
+const LOCAL_DATE = col => `(${col} AT TIME ZONE '${TZ}')::date`;
+const cents = n => Math.round(Number(n || 0) * 100) / 100;
+
+const METHODS = ['cash', 'check', 'card', 'account', 'ach', 'finance'];
+const METHOD_NAMES = { cash: 'Cash', check: 'Check', card: 'Card', account: 'Charged to account', ach: 'ACH / bank transfer', finance: 'Lender financing' };
+const LINE_KINDS = ['equipment', 'part', 'accessory', 'service', 'labor', 'fee'];
+const CATEGORIES = ['equipment', 'part', 'accessory', 'service'];
+
+module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNull }) {
+  const r = express.Router();
+  const counter = auth.requireRole('counter');
+  const manager = auth.requireRole('manager');
+
+  const setting = async (key, dflt) => {
+    const s = await db.one('SELECT value FROM settings WHERE key=$1', [key]);
+    return s ? s.value : dflt;
+  };
+  const bizToday = async () => (await db.one(`SELECT ${LOCAL_DATE('now()')} AS d`)).d;
+
+  // A long run of digits looks like a card number. Never keep one.
+  const noCardNumbers = v => {
+    if (/\d[\d\s-]{11,}\d/.test(v) && v.replace(/\D/g, '').length >= 12) {
+      throw new Bad('That looks like a card number. Never type card numbers here: run the card on the QuickBooks reader and type only its receipt or approval number.');
+    }
+    return v;
+  };
+
+  // ---------- Inventory ----------
+
+  r.get('/items', wrap(async (req, res) => {
+    const qs = str(req.query.q, 100);
+    const low = req.query.low === '1';
+    if (!qs) {
+      return res.json(await db.all(
+        `SELECT * FROM items WHERE active ${low ? 'AND on_hand <= reorder_at AND reorder_at > 0' : ''}
+         ORDER BY ${low ? 'description' : 'updated_at DESC'} LIMIT ${low ? 500 : 100}`));
+    }
+    res.json(await db.all(
+      `SELECT * FROM items WHERE active AND (barcode = $1 OR lower(part_no) = lower($1)
+         OR part_no ILIKE $2 OR description ILIKE $2 OR brand ILIKE $2)
+       ORDER BY (barcode = $1 OR lower(part_no) = lower($1)) DESC, description LIMIT 30`, [qs, `%${qs}%`]));
+  }));
+
+  r.get('/items/:id', wrap(async (req, res) => {
+    const it = await db.one('SELECT * FROM items WHERE id=$1', [Number(req.params.id)]);
+    if (!it) throw new Bad('Item not found.', 404);
+    res.json(it);
+  }));
+
+  function itemFields(b, cur = {}) {
+    const g = (k, max) => (b[k] !== undefined ? str(b[k], max) : cur[k] ?? '');
+    const n = k => (b[k] !== undefined ? cents(b[k]) : cur[k] ?? 0);
+    const f = {
+      part_no: g('part_no', 60), barcode: g('barcode', 60), description: g('description', 200), brand: g('brand', 60),
+      category: b.category !== undefined ? b.category : cur.category || 'part',
+      list_price: n('list_price'), cost: n('cost'), on_hand: n('on_hand'), reorder_at: n('reorder_at'),
+      taxable: b.taxable !== undefined ? !!b.taxable : cur.taxable ?? true,
+      active: b.active !== undefined ? !!b.active : cur.active ?? true
+    };
+    if (!f.description) throw new Bad('Type what the item is.');
+    if (!CATEGORIES.includes(f.category)) throw new Bad('Pick a kind of item.');
+    if (f.list_price < 0 || f.cost < 0) throw new Bad('Prices cannot be below zero.');
+    return f;
+  }
+  const ITEM_COLS = ['part_no', 'barcode', 'description', 'brand', 'category', 'list_price', 'cost', 'on_hand', 'reorder_at', 'taxable', 'active'];
+
+  r.post('/items', manager, wrap(async (req, res) => {
+    const f = itemFields(req.body || {});
+    const it = await db.one(
+      `INSERT INTO items(${ITEM_COLS.join(',')}) VALUES (${ITEM_COLS.map((_, i) => '$' + (i + 1)).join(',')}) RETURNING *`,
+      ITEM_COLS.map(k => f[k]));
+    await log(req.staff.id, 'item_add', `${it.part_no} ${it.description}`);
+    res.json(it);
+  }));
+
+  r.patch('/items/:id', manager, wrap(async (req, res) => {
+    const cur = await db.one('SELECT * FROM items WHERE id=$1', [Number(req.params.id)]);
+    if (!cur) throw new Bad('Item not found.', 404);
+    const f = itemFields(req.body || {}, cur);
+    const it = await db.one(
+      `UPDATE items SET ${ITEM_COLS.map((k, i) => `${k}=$${i + 2}`).join(', ')}, updated_at=now() WHERE id=$1 RETURNING *`,
+      [cur.id, ...ITEM_COLS.map(k => f[k])]);
+    if (cur.list_price !== it.list_price) await log(req.staff.id, 'item_price', `${it.part_no || it.description}: ${cur.list_price} → ${it.list_price}`);
+    if (cur.on_hand !== it.on_hand) await log(req.staff.id, 'item_count', `${it.part_no || it.description}: ${cur.on_hand} → ${it.on_hand}`);
+    res.json(it);
+  }));
+
+  // ---------- Sales ----------
+
+  const SALE_COLS = `s.id, s.number, s.customer_id, s.wo_id, s.status, s.tax_mode, s.tax_rate, s.ag_number, s.ag_expired_ok,
+    s.exempt_note, s.notes, s.subtotal, s.taxable_sub, s.tax, s.total, s.created_by, s.created_at, s.paid_at, s.voided_at,
+    s.void_reason, s.signed_name, s.signed_at, (s.signature IS NOT NULL) AS signed, c.name AS customer_name, c.company AS customer_company, c.ag_number AS customer_ag_number,
+    c.ag_expires AS customer_ag_expires, w.tag AS wo_tag, w.number AS wo_number, st.name AS created_by_name,
+    (SELECT phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY position LIMIT 1) AS customer_phone,
+    COALESCE((SELECT sum(amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid`;
+  const SALE_FROM = `FROM sales s LEFT JOIN customers c ON c.id = s.customer_id LEFT JOIN work_orders w ON w.id = s.wo_id
+    LEFT JOIN staff st ON st.id = s.created_by`;
+
+  async function loadSale(id, c = db) {
+    const q = (t, p) => (c === db ? db.all(t, p) : c.query(t, p).then(x => x.rows));
+    const [s] = await q(`SELECT ${SALE_COLS} ${SALE_FROM} WHERE s.id=$1`, [id]);
+    if (!s) throw new Bad('Sale not found.', 404);
+    s.lines = await q('SELECT * FROM sale_lines WHERE sale_id=$1 ORDER BY id', [id]);
+    s.payments = await q(`SELECT p.*, st.name AS staff_name FROM payments p LEFT JOIN staff st ON st.id = p.created_by
+      WHERE p.sale_id=$1 ORDER BY p.id`, [id]);
+    s.balance = cents(s.total - s.paid);
+    s.ag_status = agStatus(s.customer_ag_number, s.customer_ag_expires);
+    return s;
+  }
+  function agStatus(num, exp) {
+    if (!num && !exp) return null;
+    if (!exp) return 'nodate';
+    const today = new Date(Date.now() - 6 * 3600e3).toISOString().slice(0, 10);
+    return exp < today ? 'expired' : 'valid';
+  }
+
+  // Totals are always worked out here, from the lines, never trusted from the screen.
+  async function recalc(c, id) {
+    const s = (await c.query('SELECT tax_mode, tax_rate FROM sales WHERE id=$1', [id])).rows[0];
+    const lines = (await c.query('SELECT qty, price, taxable FROM sale_lines WHERE sale_id=$1', [id])).rows;
+    const subtotal = cents(lines.reduce((t, l) => t + cents(l.qty * l.price), 0));
+    const taxableSub = cents(lines.filter(l => l.taxable).reduce((t, l) => t + cents(l.qty * l.price), 0));
+    const tax = s.tax_mode === 'tax' ? cents(taxableSub * s.tax_rate / 100) : 0;
+    await c.query('UPDATE sales SET subtotal=$2, taxable_sub=$3, tax=$4, total=$5 WHERE id=$1',
+      [id, subtotal, taxableSub, tax, cents(subtotal + tax)]);
+  }
+
+  async function openSale(c, id) {
+    const s = (await c.query('SELECT * FROM sales WHERE id=$1 FOR UPDATE', [id])).rows[0];
+    if (!s) throw new Bad('Sale not found.', 404);
+    if (s.status !== 'open') throw new Bad(s.status === 'paid' ? 'This sale is already paid. Start a new sale.' : 'This sale was voided.');
+    return s;
+  }
+
+  r.get('/sales', counter, wrap(async (req, res) => {
+    const which = req.query.which || 'today';
+    let where, params = [];
+    if (which === 'open') where = "s.status = 'open'";
+    else if (which === 'customer') { where = 's.customer_id = $1'; params = [Number(req.query.customer_id) || 0]; }
+    else if (which === 'date') { where = `(s.status <> 'open' AND ${LOCAL_DATE('COALESCE(s.paid_at, s.voided_at)')} = $1)`; params = [dateOrNull(req.query.date)]; }
+    else if (which === 'search') {
+      const qs = str(req.query.q, 100);
+      const num = /^\d+$/.test(qs) ? Number(qs) : -1;
+      where = `(s.number = $1 OR c.name ILIKE $2 OR c.company ILIKE $2 OR EXISTS (SELECT 1 FROM customer_phones p WHERE p.customer_id = c.id AND p.phone LIKE $3)
+        OR EXISTS (SELECT 1 FROM sale_lines l WHERE l.sale_id = s.id AND (l.serial ILIKE $2 OR l.part_no ILIKE $2 OR l.description ILIKE $2)))`;
+      params = [num, `%${qs}%`, `%${qs.replace(/\D/g, '') || 'x'}%`];
+    } else where = `(s.status = 'open' OR ${LOCAL_DATE('COALESCE(s.paid_at, s.created_at)')} = ${LOCAL_DATE('now()')})`;
+    res.json(await db.all(`SELECT ${SALE_COLS} ${SALE_FROM} WHERE ${where} ORDER BY s.id DESC LIMIT 200`, params));
+  }));
+
+  r.get('/sales/:id', counter, wrap(async (req, res) => res.json(await loadSale(Number(req.params.id)))));
+
+  r.post('/sales', counter, wrap(async (req, res) => {
+    const b = req.body || {};
+    const rate = Number(await setting('sales_tax_rate', 8.25));
+    const custId = b.customer_id ? Number(b.customer_id) : null;
+    if (custId && !(await db.one('SELECT id FROM customers WHERE id=$1', [custId]))) throw new Bad('Customer not found.', 404);
+    const s = await db.one('INSERT INTO sales(customer_id, tax_rate, created_by) VALUES ($1,$2,$3) RETURNING id, number',
+      [custId, rate, req.staff.id]);
+    res.json(s);
+  }));
+
+  // Checking out a repair: its parts and labor become a sale. Warranty-covered lines are left off.
+  r.post('/work-orders/:id/checkout', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const w = await db.one('SELECT * FROM work_orders WHERE id=$1', [id]);
+    if (!w) throw new Bad('Repair not found.', 404);
+    const existing = await db.one("SELECT id, number FROM sales WHERE wo_id=$1 AND status='open'", [id]);
+    if (existing) return res.json(existing);
+    const rate = Number(await setting('sales_tax_rate', 8.25));
+    const out = await db.tx(async c => {
+      const s = (await c.query('INSERT INTO sales(customer_id, wo_id, tax_rate, created_by) VALUES ($1,$2,$3,$4) RETURNING id, number',
+        [w.customer_id, id, rate, req.staff.id])).rows[0];
+      const lines = (await c.query('SELECT * FROM wo_lines WHERE wo_id=$1 AND NOT warranty ORDER BY id', [id])).rows;
+      for (const l of lines) {
+        await c.query(`INSERT INTO sale_lines(sale_id, kind, part_no, description, qty, list_price, price, taxable)
+          VALUES ($1,$2,$3,$4,$5,$6,$6,true)`, [s.id, l.kind, l.part_no, l.description || (l.kind === 'labor' ? 'Labor' : ''), l.qty, l.price]);
+      }
+      await recalc(c, s.id);
+      await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)",
+        [id, req.staff.id, `Checkout started: sale S-${s.number}`]);
+      return s;
+    });
+    res.json(out);
+  }));
+
+  r.patch('/sales/:id', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    await db.tx(async c => {
+      const s = await openSale(c, id);
+      let custId = s.customer_id;
+      if (b.customer_id !== undefined) {
+        custId = b.customer_id ? Number(b.customer_id) : null;
+        if (custId && !(await c.query('SELECT 1 FROM customers WHERE id=$1', [custId])).rowCount) throw new Bad('Customer not found.', 404);
+        if (!custId && (await c.query("SELECT 1 FROM payments WHERE sale_id=$1 AND method='account'", [id])).rowCount) {
+          throw new Bad('This sale is charged to the customer\'s account, so it needs a customer.');
+        }
+      }
+      let mode = b.tax_mode !== undefined ? b.tax_mode : s.tax_mode;
+      if (!['tax', 'ag', 'exempt'].includes(mode)) throw new Bad('Pick how sales tax works on this sale.');
+      let agNumber = s.ag_number, agOk = s.ag_expired_ok, note = b.exempt_note !== undefined ? str(b.exempt_note, 200) : s.exempt_note;
+      if (b.tax_mode !== undefined || b.customer_id !== undefined) {
+        agNumber = ''; agOk = false;
+        if (mode === 'ag') {
+          const cu = custId ? (await c.query('SELECT ag_number, ag_expires FROM customers WHERE id=$1', [custId])).rows[0] : null;
+          if (!cu || !cu.ag_number) throw new Bad('No Ag/Timber number on file for this customer. Add it on their customer page first, or charge tax.');
+          agNumber = cu.ag_number;
+          if (agStatus(cu.ag_number, cu.ag_expires) === 'expired') {
+            if (!b.ag_expired_ok) throw new Bad('Their Ag/Timber card is expired. Charge tax, or choose to use the card anyway.');
+            agOk = true;
+            await log(req.staff.id, 'ag_expired_used', `Sale S-${s.number}: expired Ag/Timber card ${cu.ag_number} (expired ${cu.ag_expires}) used for no tax`);
+          }
+        }
+        if (mode === 'exempt' && !note) throw new Bad('Type why there is no tax (for example: resale certificate, church, school).');
+      }
+      await c.query('UPDATE sales SET customer_id=$2, tax_mode=$3, ag_number=$4, ag_expired_ok=$5, exempt_note=$6, notes=$7 WHERE id=$1',
+        [id, custId, mode, agNumber, agOk, mode === 'exempt' ? note : '', b.notes !== undefined ? str(b.notes, 2000) : s.notes]);
+      await recalc(c, id);
+    });
+    res.json(await loadSale(id));
+  }));
+
+  r.post('/sales/:id/lines', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    await db.tx(async c => {
+      await openSale(c, id);
+      let f;
+      if (b.item_id) {
+        const it = (await c.query('SELECT * FROM items WHERE id=$1 AND active', [Number(b.item_id)])).rows[0];
+        if (!it) throw new Bad('Item not found.', 404);
+        // Same item again: add one more instead of a second line
+        const same = (await c.query("SELECT id FROM sale_lines WHERE sale_id=$1 AND item_id=$2 AND serial=''", [id, it.id])).rows[0];
+        if (same && it.category !== 'equipment') {
+          await c.query('UPDATE sale_lines SET qty = qty + 1 WHERE id=$1', [same.id]);
+          await recalc(c, id);
+          return;
+        }
+        f = { item_id: it.id, kind: it.category, part_no: it.part_no, description: [it.brand, it.description].filter(Boolean).join(' '),
+          qty: 1, list_price: it.list_price, price: it.list_price, taxable: it.taxable, serial: str(b.serial, 80) };
+      } else {
+        f = { item_id: null, kind: LINE_KINDS.includes(b.kind) ? b.kind : 'part', part_no: str(b.part_no, 60), description: str(b.description, 200),
+          qty: Number(b.qty) || 1, list_price: cents(b.price), price: cents(b.price), taxable: b.taxable !== false, serial: str(b.serial, 80) };
+        if (!f.description) throw new Bad('Type what is being sold.');
+      }
+      if (f.qty <= 0 || f.qty > 10000) throw new Bad('Quantity must be more than zero.');
+      if (f.price < 0) throw new Bad('Price cannot be below zero.');
+      await c.query(`INSERT INTO sale_lines(sale_id, item_id, kind, part_no, description, serial, qty, list_price, price, taxable)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [id, f.item_id, f.kind, f.part_no, f.description, f.serial, f.qty, f.list_price, f.price, f.taxable]);
+      await recalc(c, id);
+    });
+    res.json(await loadSale(id));
+  }));
+
+  r.patch('/sale-lines/:id', counter, wrap(async (req, res) => {
+    const l = await db.one('SELECT * FROM sale_lines WHERE id=$1', [Number(req.params.id)]);
+    if (!l) throw new Bad('Line not found.', 404);
+    const b = req.body || {};
+    await db.tx(async c => {
+      await openSale(c, l.sale_id);
+      const qty = b.qty !== undefined ? Number(b.qty) : l.qty;
+      const price = b.price !== undefined ? cents(b.price) : l.price;
+      if (!(qty > 0) || qty > 10000) throw new Bad('Quantity must be more than zero.');
+      if (!(price >= 0)) throw new Bad('Price cannot be below zero.');
+      await c.query('UPDATE sale_lines SET qty=$2, price=$3, taxable=$4, serial=$5, description=$6 WHERE id=$1',
+        [l.id, qty, price, b.taxable !== undefined ? !!b.taxable : l.taxable,
+          b.serial !== undefined ? str(b.serial, 80) : l.serial, b.description !== undefined ? str(b.description, 200) || l.description : l.description]);
+      await recalc(c, l.sale_id);
+    });
+    res.json(await loadSale(l.sale_id));
+  }));
+
+  r.delete('/sale-lines/:id', counter, wrap(async (req, res) => {
+    const l = await db.one('SELECT * FROM sale_lines WHERE id=$1', [Number(req.params.id)]);
+    if (!l) throw new Bad('Line not found.', 404);
+    await db.tx(async c => {
+      await openSale(c, l.sale_id);
+      await c.query('DELETE FROM sale_lines WHERE id=$1', [l.id]);
+      await recalc(c, l.sale_id);
+    });
+    res.json(await loadSale(l.sale_id));
+  }));
+
+  // When the balance reaches zero the sale is done: stock goes down and a linked repair is picked up.
+  async function finishIfPaid(c, id, staffId) {
+    const s = (await c.query(`SELECT s.*, COALESCE((SELECT sum(amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid
+      FROM sales s WHERE id=$1`, [id])).rows[0];
+    if (s.status !== 'open' || cents(s.total - s.paid) > 0) return false;
+    await c.query("UPDATE sales SET status='paid', paid_at=now() WHERE id=$1", [id]);
+    await c.query(`UPDATE items i SET on_hand = i.on_hand - x.qty, updated_at = now()
+      FROM (SELECT item_id, sum(qty) AS qty FROM sale_lines WHERE sale_id=$1 AND item_id IS NOT NULL GROUP BY item_id) x WHERE i.id = x.item_id`, [id]);
+    if (s.wo_id) {
+      const w = (await c.query('SELECT status, tag FROM work_orders WHERE id=$1', [s.wo_id])).rows[0];
+      if (w && !['picked_up', 'cancelled'].includes(w.status)) {
+        await c.query("UPDATE work_orders SET status='picked_up', closed_at=now(), updated_at=now() WHERE id=$1", [s.wo_id]);
+        await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",
+          [s.wo_id, staffId, `Paid on sale S-${s.number} and picked up (tag ${w.tag} is free again)`]);
+      }
+    }
+    return true;
+  }
+
+  r.post('/sales/:id/payments', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    const method = b.method;
+    if (!METHODS.includes(method)) throw new Bad('Pick how they are paying.');
+    let change = 0;
+    await db.tx(async c => {
+      const s = await openSale(c, id);
+      await recalc(c, id);
+      const tot = (await c.query(`SELECT total, COALESCE((SELECT sum(amount) FROM payments WHERE sale_id=$1), 0) AS paid FROM sales WHERE id=$1`, [id])).rows[0];
+      const balance = cents(tot.total - tot.paid);
+      if (balance <= 0) throw new Bad('Nothing left to pay on this sale.');
+      const amount = cents(b.amount);
+      if (!(amount > 0)) throw new Bad('Type the amount.');
+      const p = { amount, tendered: null, check_no: '', ref: '', lender: '', dealer_fee: 0, status: 'received' };
+      if (method === 'cash') {
+        // Amount is what the customer handed over; any extra is change
+        p.tendered = amount;
+        p.amount = Math.min(amount, balance);
+        change = cents(amount - p.amount);
+      } else if (amount > balance) {
+        throw new Bad(`That is more than the ${balance.toFixed(2)} still owed.`);
+      }
+      if (method === 'check') p.check_no = str(b.check_no, 30);
+      if (method === 'card' || method === 'ach') p.ref = noCardNumbers(str(b.ref, 60));
+      if (method === 'account') {
+        if (!s.customer_id) throw new Bad('Pick the customer first. A charge goes on their account.');
+        if (!s.signature) throw new Bad('Have the customer sign first. A charge needs their signature.');
+        p.status = 'pending';
+      }
+      if (method === 'finance') {
+        p.lender = str(b.lender, 80);
+        if (!p.lender) throw new Bad('Pick the lender.');
+        p.dealer_fee = cents(b.dealer_fee);
+        if (p.dealer_fee < 0 || p.dealer_fee >= p.amount) throw new Bad('The dealer fee must be less than the amount financed.');
+        p.ref = str(b.ref, 60);
+        p.status = 'pending';
+      }
+      await c.query(`INSERT INTO payments(sale_id, method, amount, tendered, check_no, ref, lender, dealer_fee, status, created_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [id, method, p.amount, p.tendered, p.check_no, p.ref, p.lender, p.dealer_fee, p.status, req.staff.id]);
+      await finishIfPaid(c, id, req.staff.id);
+    });
+    const out = await loadSale(id);
+    out.change = change;
+    res.json(out);
+  }));
+
+  // Customer signature: a PNG drawn on the screen
+  r.put('/sales/:id/signature', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    const name = str(b.name, 80);
+    if (!name) throw new Bad('Type the name of the person signing.');
+    const buf = Buffer.from(String(b.data || ''), 'base64');
+    if (buf.length < 200 || buf.length > 400000 || buf.readUInt32BE(0) !== 0x89504e47) throw new Bad('The signature did not come through. Have them sign again.');
+    await db.tx(async c => {
+      const s = (await c.query('SELECT status FROM sales WHERE id=$1 FOR UPDATE', [id])).rows[0];
+      if (!s) throw new Bad('Sale not found.', 404);
+      if (s.status === 'void') throw new Bad('This sale was voided.');
+      await c.query('UPDATE sales SET signature=$2, signed_name=$3, signed_at=now() WHERE id=$1', [id, buf, name]);
+    });
+    res.json(await loadSale(id));
+  }));
+
+  r.get('/sales/:id/signature', counter, wrap(async (req, res) => {
+    const s = await db.one('SELECT signature FROM sales WHERE id=$1', [Number(req.params.id)]);
+    if (!s || !s.signature) throw new Bad('No signature.', 404);
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(s.signature);
+  }));
+
+  // A sale with nothing to pay (all warranty, or no charge) can be finished as-is
+  r.post('/sales/:id/finish', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    await db.tx(async c => {
+      await openSale(c, id);
+      await recalc(c, id);
+      if (!(await finishIfPaid(c, id, req.staff.id))) throw new Bad('There is still money owed on this sale.');
+    });
+    res.json(await loadSale(id));
+  }));
+
+  r.delete('/payments/:id', counter, wrap(async (req, res) => {
+    const p = await db.one('SELECT * FROM payments WHERE id=$1', [Number(req.params.id)]);
+    if (!p) throw new Bad('Payment not found.', 404);
+    await db.tx(async c => {
+      const s = (await c.query('SELECT * FROM sales WHERE id=$1 FOR UPDATE', [p.sale_id])).rows[0];
+      if (s.status !== 'open') throw new Bad('This sale is finished. A manager can void it instead.');
+      await c.query('DELETE FROM payments WHERE id=$1', [p.id]);
+    });
+    await log(req.staff.id, 'payment_removed', `Sale ${p.sale_id}: ${METHOD_NAMES[p.method]} ${p.amount}`);
+    res.json(await loadSale(p.sale_id));
+  }));
+
+  // Void: an open sale by the counter; a finished one only by a manager, and only before that day is closed.
+  r.post('/sales/:id/void', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const reason = str((req.body || {}).reason, 300);
+    if (!reason) throw new Bad('Type why the sale is being voided.');
+    await db.tx(async c => {
+      const s = (await c.query(`SELECT s.*, ${LOCAL_DATE('s.paid_at')} AS paid_date FROM sales s WHERE id=$1 FOR UPDATE`, [id])).rows[0];
+      if (!s) throw new Bad('Sale not found.', 404);
+      if (s.status === 'void') throw new Bad('Already voided.');
+      if (s.status === 'paid') {
+        if (!['manager', 'owner'].includes(req.staff.role)) throw new Bad('Ask a manager to void a finished sale.', 403);
+        if ((await c.query('SELECT 1 FROM day_closes WHERE business_date=$1', [s.paid_date])).rowCount) {
+          throw new Bad('That day is already closed. Do a refund instead (coming with QuickBooks), or ask the owner.');
+        }
+        if ((await c.query("SELECT 1 FROM payments WHERE sale_id=$1 AND settled_method <> ''", [id])).rowCount) {
+          throw new Bad('Part of this sale was already paid off on account or by the lender. Ask the owner.');
+        }
+        await c.query(`UPDATE items i SET on_hand = i.on_hand + x.qty, updated_at = now()
+          FROM (SELECT item_id, sum(qty) AS qty FROM sale_lines WHERE sale_id=$1 AND item_id IS NOT NULL GROUP BY item_id) x WHERE i.id = x.item_id`, [id]);
+      }
+      await c.query("UPDATE sales SET status='void', voided_at=now(), void_reason=$2 WHERE id=$1", [id, reason]);
+    });
+    await log(req.staff.id, 'sale_void', `S-${id}: ${reason}`);
+    res.json(await loadSale(id));
+  }));
+
+  // ---------- Money still coming: charge accounts and lenders ----------
+
+  r.get('/receivables', counter, wrap(async (req, res) => {
+    res.json(await db.all(
+      `SELECT p.*, s.number AS sale_number, s.customer_id, c.name AS customer_name, c.company AS customer_company,
+         ${LOCAL_DATE('p.created_at')} AS sale_date,
+         (SELECT phone FROM customer_phones x WHERE x.customer_id = c.id ORDER BY position LIMIT 1) AS customer_phone
+       FROM payments p JOIN sales s ON s.id = p.sale_id LEFT JOIN customers c ON c.id = s.customer_id
+       WHERE p.status = 'pending' AND s.status <> 'void' ${req.query.customer_id ? 'AND s.customer_id = $1' : ''}
+       ORDER BY p.created_at`, req.query.customer_id ? [Number(req.query.customer_id)] : []));
+  }));
+
+  // Mark a charge paid off (customer paid their account) or a lender's money arrived
+  r.post('/payments/:id/received', counter, wrap(async (req, res) => {
+    const b = req.body || {};
+    const p = await db.one('SELECT * FROM payments WHERE id=$1', [Number(req.params.id)]);
+    if (!p) throw new Bad('Payment not found.', 404);
+    if (p.status !== 'pending') throw new Bad('Already marked paid.');
+    const how = p.method === 'finance' ? 'ach' : b.how;
+    if (!['cash', 'check', 'card', 'ach'].includes(how)) throw new Bad('Pick how it was paid.');
+    const on = dateOrNull(b.received_on) || await bizToday();
+    const amt = b.received_amount !== undefined && b.received_amount !== '' ? cents(b.received_amount)
+      : cents(p.amount - p.dealer_fee);
+    if (!(amt > 0)) throw new Bad('Type the amount received.');
+    if (p.method === 'account' && cents(amt) !== cents(p.amount)) {
+      throw new Bad(`Account charges are paid in full here (${p.amount.toFixed(2)}). For part payments, ask the manager.`);
+    }
+    const ref = how === 'card' || how === 'ach' ? noCardNumbers(str(b.ref, 60)) : str(b.ref, 60);
+    await db.q(`UPDATE payments SET status='received', received_on=$2, received_amount=$3, settled_method=$4, settled_by=$5,
+      ref = CASE WHEN $6 <> '' THEN $6 ELSE ref END WHERE id=$1`, [p.id, on, amt, how, req.staff.id, ref]);
+    await log(req.staff.id, p.method === 'finance' ? 'lender_paid' : 'account_paid', `Payment ${p.id}: ${amt} by ${how}`);
+    res.json({ ok: true });
+  }));
+
+  // ---------- End of day ----------
+
+  async function dayReport(date) {
+    const sales = await db.all(
+      `SELECT ${SALE_COLS} ${SALE_FROM}
+       WHERE (s.status = 'paid' AND ${LOCAL_DATE('s.paid_at')} = $1) OR (s.status = 'void' AND ${LOCAL_DATE('s.voided_at')} = $1)
+       ORDER BY s.number`, [date]);
+    // Money taken at the counter today (charges and lender money are not in the drawer)
+    const pays = await db.all(
+      `SELECT p.method, p.status, sum(p.amount) AS amount, sum(p.dealer_fee) AS dealer_fee, count(*)::int AS n
+       FROM payments p JOIN sales s ON s.id = p.sale_id
+       WHERE s.status <> 'void' AND ${LOCAL_DATE('p.created_at')} = $1 GROUP BY p.method, p.status`, [date]);
+    // Old charges paid off today, and lender money that arrived today
+    const settled = await db.all(
+      `SELECT p.settled_method AS method, p.method AS was, sum(p.received_amount) AS amount, count(*)::int AS n
+       FROM payments p JOIN sales s ON s.id = p.sale_id
+       WHERE s.status <> 'void' AND p.received_on = $1 AND p.settled_method <> '' GROUP BY p.settled_method, p.method`, [date]);
+    const checks = await db.all(
+      `SELECT p.amount, p.check_no, c.name AS customer_name, s.number AS sale_number FROM payments p JOIN sales s ON s.id = p.sale_id
+       LEFT JOIN customers c ON c.id = s.customer_id
+       WHERE s.status <> 'void' AND p.method = 'check' AND ${LOCAL_DATE('p.created_at')} = $1 ORDER BY p.id`, [date]);
+    const settledChecks = await db.all(
+      `SELECT p.received_amount AS amount, p.ref AS check_no, c.name AS customer_name, s.number AS sale_number FROM payments p
+       JOIN sales s ON s.id = p.sale_id LEFT JOIN customers c ON c.id = s.customer_id
+       WHERE s.status <> 'void' AND p.received_on = $1 AND p.settled_method = 'check' ORDER BY p.id`, [date]);
+    const sum = (rows, f) => cents(rows.filter(f).reduce((t, x) => t + Number(x.amount || 0), 0));
+    const by = m => sum(pays, x => x.method === m);
+    const paidOff = m => sum(settled, x => x.method === m && x.was === 'account');
+    const paid = sales.filter(s => s.status === 'paid');
+    const fl = Number(await setting('drawer_float', 200));
+    const close = await db.one(`SELECT d.*, st.name AS closed_by_name, dp.deposited_on FROM day_closes d
+      LEFT JOIN staff st ON st.id = d.closed_by LEFT JOIN deposits dp ON dp.id = d.deposit_id WHERE d.business_date=$1`, [date]);
+    const openCount = (await db.one("SELECT count(*)::int AS n FROM sales WHERE status='open' AND total > 0")).n;
+    return {
+      date, sales, close, open_sales: openCount, float: close ? close.float_amount : fl,
+      totals: {
+        sales: cents(paid.reduce((t, s) => t + s.total, 0)), count: paid.length,
+        tax: cents(paid.reduce((t, s) => t + s.tax, 0)),
+        taxable: cents(paid.filter(s => s.tax_mode === 'tax').reduce((t, s) => t + s.taxable_sub, 0)),
+        ag_exempt: cents(paid.filter(s => s.tax_mode === 'ag').reduce((t, s) => t + s.subtotal, 0)),
+        other_exempt: cents(paid.filter(s => s.tax_mode === 'exempt').reduce((t, s) => t + s.subtotal, 0)),
+        voids: sales.filter(s => s.status === 'void').length
+      },
+      money: {
+        cash: by('cash'), check: by('check'), card: by('card'), ach: by('ach'),
+        account: by('account'), finance: by('finance'),
+        dealer_fee: cents(pays.filter(x => x.method === 'finance').reduce((t, x) => t + Number(x.dealer_fee || 0), 0)),
+        paid_off_cash: paidOff('cash'), paid_off_check: paidOff('check'), paid_off_card: paidOff('card'), paid_off_ach: paidOff('ach'),
+        lender_received: sum(settled, x => x.was === 'finance')
+      },
+      checks: [...checks, ...settledChecks]
+    };
+  }
+
+  r.get('/day/:date', counter, wrap(async (req, res) => {
+    const date = req.params.date === 'today' ? await bizToday() : dateOrNull(req.params.date);
+    if (!date) throw new Bad('Pick a date.');
+    res.json(await dayReport(date));
+  }));
+
+  r.post('/day/:date/close', counter, wrap(async (req, res) => {
+    const date = dateOrNull(req.params.date);
+    if (!date) throw new Bad('Pick a date.');
+    if (date > await bizToday()) throw new Bad('That day has not happened yet.');
+    const b = req.body || {};
+    const rep = await dayReport(date);
+    if (rep.close && rep.close.deposit_id) throw new Bad('That day\'s bag is already in a bank deposit. It cannot be recounted.');
+    if (rep.close && !['manager', 'owner'].includes(req.staff.role)) throw new Bad('This day is already closed. Ask a manager to recount it.', 403);
+    const cashCounted = cents(b.cash_counted), checksCounted = cents(b.checks_counted);
+    if (b.cash_counted === '' || b.cash_counted == null || cashCounted < 0) throw new Bad('Count the cash in the drawer and type the total.');
+    if (checksCounted < 0) throw new Bad('Checks total cannot be below zero.');
+    const float = b.float_amount !== undefined && b.float_amount !== '' ? cents(b.float_amount) : rep.float;
+    const m = rep.money;
+    const cashExpected = cents(float + m.cash + m.paid_off_cash);
+    const checksExpected = cents(m.check + m.paid_off_check);
+    const overShort = cents(cashCounted - cashExpected + checksCounted - checksExpected);
+    const depositCash = cents(Math.max(0, cashCounted - float));
+    const row = [date, float, cashExpected, cashCounted, checksExpected, checksCounted, Number(b.check_count) || 0, overShort,
+      depositCash, checksCounted, str(b.notes, 1000), req.staff.id];
+    await db.q(`INSERT INTO day_closes(business_date, float_amount, cash_expected, cash_counted, checks_expected, checks_counted,
+        check_count, over_short, deposit_cash, deposit_checks, notes, closed_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+      ON CONFLICT (business_date) DO UPDATE SET float_amount=$2, cash_expected=$3, cash_counted=$4, checks_expected=$5,
+        checks_counted=$6, check_count=$7, over_short=$8, deposit_cash=$9, deposit_checks=$10, notes=$11, closed_by=$12, closed_at=now()`, row);
+    await log(req.staff.id, rep.close ? 'day_recount' : 'day_close', `${date}: over/short ${overShort}`);
+    res.json(await dayReport(date));
+  }));
+
+  // ---------- Bank deposits (several days' bags at once) ----------
+
+  r.get('/deposits', counter, wrap(async (_req, res) => {
+    const bags = await db.all(`SELECT d.*, st.name AS closed_by_name FROM day_closes d LEFT JOIN staff st ON st.id = d.closed_by
+      WHERE d.deposit_id IS NULL ORDER BY d.business_date`);
+    const done = await db.all(`SELECT dp.*, st.name AS created_by_name,
+        (SELECT string_agg(to_char(business_date, 'Mon DD'), ', ' ORDER BY business_date) FROM day_closes WHERE deposit_id = dp.id) AS days
+      FROM deposits dp LEFT JOIN staff st ON st.id = dp.created_by ORDER BY dp.deposited_on DESC, dp.id DESC LIMIT 60`);
+    res.json({ bags, done });
+  }));
+
+  r.post('/deposits', manager, wrap(async (req, res) => {
+    const b = req.body || {};
+    const ids = (Array.isArray(b.close_ids) ? b.close_ids : []).map(Number).filter(Boolean);
+    if (!ids.length) throw new Bad('Pick the days going to the bank.');
+    const on = dateOrNull(b.deposited_on) || await bizToday();
+    const dep = await db.tx(async c => {
+      const bags = (await c.query('SELECT * FROM day_closes WHERE id = ANY($1) AND deposit_id IS NULL FOR UPDATE', [ids])).rows;
+      if (bags.length !== ids.length) throw new Bad('One of those days is already in a deposit. Refresh and try again.');
+      const cash = cents(bags.reduce((t, x) => t + x.deposit_cash, 0)), checks = cents(bags.reduce((t, x) => t + x.deposit_checks, 0));
+      const d = (await c.query('INSERT INTO deposits(deposited_on, cash, checks, notes, created_by) VALUES ($1,$2,$3,$4,$5) RETURNING *',
+        [on, cash, checks, str(b.notes, 500), req.staff.id])).rows[0];
+      await c.query('UPDATE day_closes SET deposit_id=$1 WHERE id = ANY($2)', [d.id, ids]);
+      return d;
+    });
+    await log(req.staff.id, 'deposit', `${on}: cash ${dep.cash}, checks ${dep.checks}`);
+    res.json(dep);
+  }));
+
+  return r;
+};

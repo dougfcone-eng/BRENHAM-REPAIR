@@ -57,3 +57,27 @@ a.card{color:inherit;text-decoration:none}
 .practicebar b{background:#fff;color:#c2570a;border-radius:6px;padding:2px 8px;letter-spacing:1px}
 .practicebar button{margin-left:auto;background:#fff;color:#7a3405;border-color:#fff}
 body.practice header{background:#3a2412}
+/* Sales */
+.saletbl input.qty{width:70px;text-align:right}.saletbl input.price{width:100px;text-align:right}
+.saletbl td{vertical-align:top}
+.totals dl{display:grid;grid-template-columns:1fr auto;gap:6px 16px;margin:0;font-size:17px}
+.totals dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+.totals .tt{font:700 22px Outfit,sans-serif;border-top:2px solid var(--line);padding-top:6px}
+.due{margin-top:12px;border-radius:10px;padding:12px 14px;background:var(--ct);border-left:8px solid var(--c);font-size:20px}
+.due b{font:700 26px Outfit,sans-serif;color:var(--c)}
+.paybtns{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.paybtns button{min-height:72px;font:700 20px Outfit,Inter,sans-serif;background:var(--ct);color:var(--ink);border:2px solid color-mix(in srgb,var(--c) 45%,transparent);border-radius:14px}
+.paybtns button[aria-pressed=true]{background:var(--c);color:#fff;border-color:var(--c)}
+.radiobtn{background:var(--ct);border:2px solid color-mix(in srgb,var(--c) 45%,transparent);border-radius:12px;padding:12px;color:var(--ink);font-size:17px}
+.payform{margin-top:14px;padding:12px 14px;border-radius:12px;border:2px solid var(--c);background:var(--card)}
+.payform h4{margin:0 0 8px;font:700 19px Outfit,sans-serif;color:var(--c)}
+.money-in{font:700 24px Outfit,sans-serif;max-width:220px}
+.change{background:var(--cg);color:#fff;border-radius:14px;padding:18px;font-size:24px;text-align:center;margin-bottom:14px}
+.change b{font:700 40px Outfit,sans-serif;display:block}
+#sigc{width:100%;max-width:700px;aspect-ratio:700/220;background:#fff;border:2px dashed var(--mut);border-radius:10px;touch-action:none;display:block}
+.sigimg{max-width:100%;background:#fff;border:1px solid var(--line);border-radius:8px}
+.bagrow{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-left:8px solid var(--c);border-radius:10px;color:var(--ink)}
+.bagrow input{width:26px;height:26px}
+.owedcust{margin-bottom:14px}
+.daymoney dt .pill{min-width:150px;text-align:center}
+.list a .btnlink{min-height:40px}

@@ -14,8 +14,31 @@ const PRACTICE_STAFF = [
 
 const day = n => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
 
+// Sample things to sell. Part numbers start with PRAC- so they are clearly fake.
+const PRACTICE_ITEMS = [
+  ['equipment', 'Toro', 'PRAC-TC50', '', 'TimeCutter 50 in zero-turn (practice)', 4299, 3400, 2, 1],
+  ['equipment', 'STIHL', 'PRAC-MS271', '', 'MS 271 chainsaw (practice)', 449.99, 330, 4, 2],
+  ['equipment', 'EGO', 'PRAC-LM2100', '', 'Power+ 21 in push mower (practice)', 549, 410, 3, 1],
+  ['part', 'Toro', 'PRAC-117-1234', '000000001234', 'Deck belt', 42.99, 24.5, 6, 2],
+  ['part', 'Scag', 'PRAC-BLADE-61', '000000005678', '61 in blade', 28.5, 14.25, 12, 6],
+  ['part', '', 'PRAC-OIL-48', '000000009012', 'Engine oil 48 oz', 14.99, 7.8, 24, 10],
+  ['part', 'ECHO', 'PRAC-LINE-095', '000000003456', 'Trimmer line .095 1 lb', 12.99, 6.1, 3, 5],
+  ['accessory', 'STIHL', 'PRAC-GLOVE', '', 'Work gloves', 19.99, 9, 10, 3],
+  ['service', '', 'PRAC-SHARPEN', '', 'Sharpen mower blade', 12, 0, 0, 0]
+];
+
+async function seedItems() {
+  if (!db.SANDBOX) return;
+  if ((await db.one('SELECT count(*)::int AS n FROM items')).n > 0) return;
+  for (const [category, brand, part, barcode, desc, list, cost, onHand, reorder] of PRACTICE_ITEMS) {
+    await db.q(`INSERT INTO items(category, brand, part_no, barcode, description, list_price, cost, on_hand, reorder_at, taxable)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true)`, [category, brand, part, barcode, desc, list, cost, onHand, reorder]);
+  }
+}
+
 async function seed() {
   if (!db.SANDBOX) throw new Error('Sample data only goes in the practice copy.');
+  await seedItems();
   const have = await db.one('SELECT count(*)::int AS n FROM staff');
   if (have.n > 0) return;
 
@@ -80,6 +103,9 @@ async function seed() {
       if (tag === 1001) {
         await c.query("INSERT INTO wo_lines(wo_id, kind, part_no, description, qty, price, warranty) VALUES ($1,'part','PRAC-117-1234','Deck belt',1,42.99,true),($1,'labor','','Replace deck belt',1,0,true)", [w]);
         await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note','Belt frayed. Under warranty.')", [w, staff.tech]);
+      }
+      if (tag === 1004) {
+        await c.query("INSERT INTO wo_lines(wo_id, kind, part_no, description, qty, price) VALUES ($1,'service','','Oil change',1,49.95),($1,'service','','Sharpen blades',3,12.00),($1,'part','PRAC-OIL-48','Engine oil 48 oz',1,14.99)", [w]);
       }
       if (tag === 1002) {
         await c.query("INSERT INTO wo_lines(wo_id, kind, part_no, description, qty, price) VALUES ($1,'part','PRAC-CARB-22','Carburetor',1,64.50)", [w]);

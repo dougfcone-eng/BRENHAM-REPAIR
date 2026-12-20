@@ -16,6 +16,10 @@ module.exports = {
     },
     warranty_labor_rate: 95,
     report_emails: [],
-    idle_lock_minutes: 15
+    idle_lock_minutes: 15,
+    // Brenham: 6.25% state + 1.5% city + 0.5% county. Confirm with the accountant.
+    sales_tax_rate: 8.25,
+    drawer_float: 200,
+    lenders: ['Sheffield Financial']
   }
 };

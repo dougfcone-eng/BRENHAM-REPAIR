@@ -172,3 +172,132 @@ CREATE TABLE IF NOT EXISTS audit_log (
   detail   text NOT NULL DEFAULT '',
   at       timestamptz NOT NULL DEFAULT now()
 );
+
+-- ================= Sales (phase 2) =================
+
+-- Things we sell: equipment, parts, accessories, services.
+CREATE TABLE IF NOT EXISTS items (
+  id          serial PRIMARY KEY,
+  part_no     text NOT NULL DEFAULT '',
+  barcode     text NOT NULL DEFAULT '',
+  description text NOT NULL,
+  brand       text NOT NULL DEFAULT '',
+  category    text NOT NULL DEFAULT 'part' CHECK (category IN ('equipment','part','accessory','service')),
+  list_price  numeric(10,2) NOT NULL DEFAULT 0,
+  cost        numeric(10,2) NOT NULL DEFAULT 0,
+  on_hand     numeric(10,2) NOT NULL DEFAULT 0,
+  reorder_at  numeric(10,2) NOT NULL DEFAULT 0,
+  taxable     boolean NOT NULL DEFAULT true,
+  active      boolean NOT NULL DEFAULT true,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS items_part ON items(lower(part_no));
+CREATE INDEX IF NOT EXISTS items_barcode ON items(barcode) WHERE barcode <> '';
+
+-- Bank deposits. One deposit can hold several days' bags.
+CREATE TABLE IF NOT EXISTS deposits (
+  id           serial PRIMARY KEY,
+  deposited_on date NOT NULL,
+  cash         numeric(10,2) NOT NULL DEFAULT 0,
+  checks       numeric(10,2) NOT NULL DEFAULT 0,
+  notes        text NOT NULL DEFAULT '',
+  created_by   integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+-- End of day: the drawer count. The drawer keeps its float (usually $200);
+-- the rest goes in that day's deposit bag.
+CREATE TABLE IF NOT EXISTS day_closes (
+  id              serial PRIMARY KEY,
+  business_date   date NOT NULL UNIQUE,
+  float_amount    numeric(10,2) NOT NULL DEFAULT 200,
+  cash_expected   numeric(10,2) NOT NULL DEFAULT 0,
+  cash_counted    numeric(10,2) NOT NULL DEFAULT 0,
+  checks_expected numeric(10,2) NOT NULL DEFAULT 0,
+  checks_counted  numeric(10,2) NOT NULL DEFAULT 0,
+  check_count     integer NOT NULL DEFAULT 0,
+  over_short      numeric(10,2) NOT NULL DEFAULT 0,
+  deposit_cash    numeric(10,2) NOT NULL DEFAULT 0,
+  deposit_checks  numeric(10,2) NOT NULL DEFAULT 0,
+  notes           text NOT NULL DEFAULT '',
+  closed_by       integer REFERENCES staff(id) ON DELETE SET NULL,
+  closed_at       timestamptz NOT NULL DEFAULT now(),
+  deposit_id      integer REFERENCES deposits(id) ON DELETE SET NULL
+);
+
+CREATE SEQUENCE IF NOT EXISTS sale_number START 1001;
+
+CREATE TABLE IF NOT EXISTS sales (
+  id            serial PRIMARY KEY,
+  number        integer NOT NULL UNIQUE DEFAULT nextval('sale_number'),
+  customer_id   integer REFERENCES customers(id) ON DELETE SET NULL,
+  wo_id         integer REFERENCES work_orders(id) ON DELETE SET NULL,
+  status        text NOT NULL DEFAULT 'open' CHECK (status IN ('open','paid','void')),
+  -- tax: charge sales tax; ag: Texas Ag/Timber exemption; exempt: resale or other exemption certificate
+  tax_mode      text NOT NULL DEFAULT 'tax' CHECK (tax_mode IN ('tax','ag','exempt')),
+  tax_rate      numeric(6,3) NOT NULL DEFAULT 8.25,
+  ag_number     text NOT NULL DEFAULT '',
+  ag_expired_ok boolean NOT NULL DEFAULT false,
+  exempt_note   text NOT NULL DEFAULT '',
+  notes         text NOT NULL DEFAULT '',
+  subtotal      numeric(10,2) NOT NULL DEFAULT 0,
+  taxable_sub   numeric(10,2) NOT NULL DEFAULT 0,
+  tax           numeric(10,2) NOT NULL DEFAULT 0,
+  total         numeric(10,2) NOT NULL DEFAULT 0,
+  created_by    integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  paid_at       timestamptz,
+  voided_at     timestamptz,
+  void_reason   text NOT NULL DEFAULT '',
+  -- Customer's signature (finger on the screen), needed to charge to their account
+  signature     bytea,
+  signed_name   text NOT NULL DEFAULT '',
+  signed_at     timestamptz
+);
+CREATE INDEX IF NOT EXISTS sales_status ON sales(status);
+CREATE INDEX IF NOT EXISTS sales_cust ON sales(customer_id);
+CREATE INDEX IF NOT EXISTS sales_wo ON sales(wo_id);
+CREATE INDEX IF NOT EXISTS sales_paid ON sales(paid_at);
+
+CREATE TABLE IF NOT EXISTS sale_lines (
+  id          serial PRIMARY KEY,
+  sale_id     integer NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  item_id     integer REFERENCES items(id) ON DELETE SET NULL,
+  kind        text NOT NULL DEFAULT 'part' CHECK (kind IN ('equipment','part','accessory','service','labor','fee')),
+  part_no     text NOT NULL DEFAULT '',
+  description text NOT NULL DEFAULT '',
+  serial      text NOT NULL DEFAULT '',
+  qty         numeric(10,2) NOT NULL DEFAULT 1,
+  list_price  numeric(10,2) NOT NULL DEFAULT 0,
+  price       numeric(10,2) NOT NULL DEFAULT 0,
+  taxable     boolean NOT NULL DEFAULT true,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS sale_lines_sale ON sale_lines(sale_id);
+
+-- Money taken on a sale. Card payments are run on the QuickBooks Payments
+-- reader; only the amount and the QuickBooks reference are kept here, never card numbers.
+-- Lender financing (e.g. Sheffield) is "pending" until the lender's ACH arrives.
+-- "account" means charged to the customer's account: pending until they pay it.
+CREATE TABLE IF NOT EXISTS payments (
+  id          serial PRIMARY KEY,
+  sale_id     integer NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  method      text NOT NULL CHECK (method IN ('cash','check','card','account','ach','finance')),
+  amount      numeric(10,2) NOT NULL CHECK (amount > 0),
+  tendered    numeric(10,2),
+  check_no    text NOT NULL DEFAULT '',
+  ref         text NOT NULL DEFAULT '',
+  lender      text NOT NULL DEFAULT '',
+  dealer_fee  numeric(10,2) NOT NULL DEFAULT 0,
+  status      text NOT NULL DEFAULT 'received' CHECK (status IN ('received','pending')),
+  received_on date,
+  received_amount numeric(10,2),
+  -- How a pending charge was paid off later (cash, check, card or ach)
+  settled_method text NOT NULL DEFAULT '',
+  settled_by  integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_by  integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS payments_sale ON payments(sale_id);
+CREATE INDEX IF NOT EXISTS payments_pending ON payments(status) WHERE status = 'pending';
