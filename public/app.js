@@ -344,7 +344,7 @@ async function pageRepair(id) {
           <p>Wants to hear from us by: ${pill(CONTACT[w.contact_pref])}</p>
           ${w.unit_id ? `<p class="hint">Machine on file: ${esc([w.unit_brand, w.unit_model].filter(Boolean).join(' '))}${w.warranty_until ? ` · warranty ${warrantyNow ? 'until' : 'ended'} ${fmtDate(w.warranty_until)}` : ''}</p>` : ''}
           ${warrantyNow ? '<div class="warn c-g">This machine is still under warranty.</div>' : ''}
-          <div class="acts" style="justify-content:flex-start"><button data-act="printwo">Print repair ticket</button>
+          <div class="acts" style="justify-content:flex-start"><button data-act="printwo">Print repair ticket</button><button data-act="sendwo">Email or text (PDF)</button>
           ${w.claims.length ? w.claims.map(k => `<a class="btnlink" href="#/claim/${k.id}">Claim W-${k.number} · ${CLAIM[k.status][0]}</a>`).join('') : '<button data-act="newclaim">Start a warranty claim</button>'}</div>
         </div>
         <div class="panel" style="margin-top:16px"><h3>Notes and history</h3>
@@ -739,6 +739,7 @@ function deviceTab() {
     <form class="panel form" data-form="printset" style="max-width:none"><h3>Printing from this device</h3>
       <label>Where is this device used?<select name="place">${[['office', 'Shop office'], ['home', 'Home'], ['road', 'On the road (truck, field)']].map(([v, t]) => `<option value="${v}" ${place === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label style="margin-top:10px">Paper<select name="paper">${[['letter', 'Regular paper (letter)'], ['80', 'Receipt printer 80 mm (3 in)'], ['58', 'Small receipt printer 58 mm (2 in)']].map(([v, t]) => `<option value="${v}" ${paper === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <div class="warn c-b"><b>Email or text instead of printing.</b> Receipts and repair tickets have an <b>Email or text (PDF)</b> button. It makes a PDF and opens this device's share menu: pick <b>Mail</b> to email it or <b>Messages</b> to text it. On a shop iPad, sign in to Mail with the shop's email account once (Settings, Mail, Accounts) so emails come from the shop.</div>
       <p class="hint">Printing uses the device's own print screen: on iPad and iPhone, AirPrint; on Android, the printer's app or Mopria; on Windows, any installed printer. On the road, a small Bluetooth receipt printer with an app works best.</p>
       <div class="acts" style="justify-content:flex-start"><button class="pri">Save</button><button type="button" data-act="testprint">Print a test page</button></div></form></div>`;
 }
@@ -750,6 +751,29 @@ function printDoc(html) {
   pa.innerHTML = html;
   setTimeout(() => window.print(), 100);
 }
+// Email or text a PDF: make it, then open the device's share menu (Mail, Messages…).
+// Two taps on purpose: iPads only open the share menu straight from a tap.
+async function sendPdf(url, fileName, who) {
+  toast('Making the PDF…');
+  let file;
+  try {
+    const res = await fetch(url, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Could not make the PDF.');
+    file = new File([await res.blob()], fileName, { type: 'application/pdf' });
+  } catch (e) { return oops(e); }
+  app.cache.pdf = { file, url };
+  const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+  const box = document.createElement('div');
+  box.className = 'sheet';
+  box.innerHTML = `<div class="sheetin" role="dialog" aria-label="Send PDF"><h3>PDF is ready: ${esc(fileName)}</h3>
+    ${who && (who.phone || who.email) ? `<p>Send to <b>${esc(who.name || '')}</b>: ${who.phone ? `text <b>${esc(fmtPhone(who.phone))}</b>` : ''}${who.phone && who.email ? ' or ' : ''}${who.email ? `email <b>${esc(who.email)}</b>` : ''}${who.pref ? ` · prefers ${pill(CONTACT[who.pref])}` : ''}</p>` : ''}
+    ${canShare ? `<p class="hint">Tap <b>Send</b>, then pick <b>Mail</b> to email it or <b>Messages</b> to text it.</p>
+      <button class="pri" data-act="pdfshare" style="min-height:60px;font-size:19px">Send (Mail or Messages)</button>`
+      : '<p class="hint">This device can\'t send files from the app. Open the PDF, then use the browser\'s share or save button.</p>'}
+    <div class="acts"><button data-act="pdfopen">Open the PDF</button><button data-act="pdfclose">Close</button></div></div>`;
+  document.body.appendChild(box);
+}
+
 function woTicket(w) {
   const S = app.settings.shop || {};
   return `<div class="pr"><img class="plogo" src="/img/logo.jpg" alt=""><p class="pc">${esc(S.address)}<br>${esc(S.phone)}</p>
@@ -816,6 +840,14 @@ const ACT = {
   linewar: async (d, el) => { try { await PATCH('/lines/' + d.id, { warranty: el.checked }); refresh(); } catch (e) { oops(e); } },
   linedel: async d => { if (!confirm('Remove this line?')) return; try { await api('DELETE', '/lines/' + d.id); refresh(); } catch (e) { oops(e); } },
   printwo: () => printDoc(woTicket(app.cache.wo)),
+  sendwo: () => { const w = app.cache.wo; sendPdf(`/api/work-orders/${w.id}/ticket.pdf`, `Brenham-Repair-tag-${w.tag}.pdf`, { name: w.customer_name, phone: w.customer_phone, email: w.customer_email, pref: w.contact_pref }); },
+  pdfshare: async () => {
+    const f = app.cache.pdf?.file;
+    if (!f) return;
+    try { await navigator.share({ files: [f], title: f.name }); document.querySelector('.sheet')?.remove(); } catch (e) { if (e.name !== 'AbortError') toast('Could not open the share menu. Tap Open the PDF instead.'); }
+  },
+  pdfopen: () => { const f = app.cache.pdf?.file; if (f) window.open(URL.createObjectURL(f), '_blank'); },
+  pdfclose: () => document.querySelector('.sheet')?.remove(),
   newclaim: async () => {
     try { const k = await POST('/claims', { wo_id: app.cache.wo.id }); location.hash = '#/claim/' + k.id; } catch (e) { oops(e); }
   },

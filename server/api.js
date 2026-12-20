@@ -321,7 +321,7 @@ r.patch('/units/:id', auth.requireRole('tech'), wrap(async (req, res) => {
 
 // ---------- Repairs (work orders) ----------
 
-const WO_COLS = `w.*, c.name AS customer_name, c.contact_pref,
+const WO_COLS = `w.*, c.name AS customer_name, c.contact_pref, c.email AS customer_email,
   (SELECT p.phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY p.position LIMIT 1) AS customer_phone,
   t.name AS tech_name, t.color AS tech_color,
   u.brand AS unit_brand, u.model AS unit_model, u.warranty_until,
@@ -362,6 +362,20 @@ r.get('/work-orders/:id', wrap(async (req, res) => {
      WHERE e.wo_id = $1 ORDER BY e.created_at DESC, e.id DESC`, [id]);
   w.claims = await db.all('SELECT id, number, status FROM warranty_claims WHERE wo_id = $1', [id]);
   res.json(w);
+}));
+
+// Repair ticket as a PDF, to email or text
+r.get('/work-orders/:id/ticket.pdf', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const w = await db.one(`SELECT ${WO_COLS} ${WO_FROM} WHERE w.id = $1`, [id]);
+  if (!w) throw new Bad('Repair not found.', 404);
+  w.lines = await db.all('SELECT * FROM wo_lines WHERE wo_id = $1 ORDER BY id', [id]);
+  const shop = (await db.one("SELECT value FROM settings WHERE key='shop'"))?.value || {};
+  const buf = await require('./pdf').ticket(w, shop);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="Brenham-Repair-tag-${w.tag}.pdf"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(buf);
 }));
 
 async function tagRange() {

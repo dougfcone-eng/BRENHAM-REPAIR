@@ -77,7 +77,7 @@ function renderSale(s, payWith) {
       <a class="btnlink" href="#/sales">All sales</a></div>
     ${s.status === 'void' ? `<div class="warn c-n"><b>Voided</b> ${fmtWhen(s.voided_at)}: ${esc(s.void_reason)}</div>` : ''}
     ${s.status === 'paid' ? `<div class="warn c-g" style="font-size:18px"><b>Paid in full.</b> ${fmtWhen(s.paid_at)}${s.wo_id ? ` · Repair tag ${s.wo_tag} is marked picked up.` : ''}
-      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="pri" data-act="printreceipt">Print receipt</button><button data-act="newsale">+ New sale</button></div></div>` : ''}
+      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="pri" data-act="printreceipt">Print receipt</button><button class="pri" data-act="sendreceipt">Email or text receipt</button><button data-act="newsale">+ New sale</button></div></div>` : ''}
     <div class="grid2"><div>
       <div class="panel"><h3>1. Customer</h3>
         ${s.customer_id ? `<p style="margin:0"><a href="#/customer/${s.customer_id}"><b>${esc(s.customer_name)}</b></a>${s.customer_company ? ' · ' + esc(s.customer_company) : ''} · ${esc(fmtPhone(s.customer_phone))}
@@ -129,7 +129,7 @@ function renderSale(s, payWith) {
         ${s.signed ? `<img class="sigimg" src="/api/sales/${s.id}/signature?t=${Date.parse(s.signed_at)}" alt="Signature"><p class="hint">Signed by <b>${esc(s.signed_name)}</b> · ${fmtWhen(s.signed_at)}</p>` : '<p class="hint" style="margin-top:0">Needed to charge to their account. Optional for other sales.</p>'}
         ${s.status !== 'void' ? `<div id="sigpad"></div><button data-act="signstart" id="signbtn">${s.signed ? 'Sign again' : 'Get signature'}</button>` : ''}
       </div>
-      <div class="acts">${s.status !== 'void' ? '<button data-act="printreceipt">Print receipt</button>' : ''}
+      <div class="acts">${s.status !== 'void' ? '<button data-act="printreceipt">Print receipt</button><button data-act="sendreceipt">Email or text (PDF)</button>' : ''}
         ${open || (s.status === 'paid' && isMgr()) ? '<button data-act="salevoid">Void sale</button>' : ''}</div>
     </div></div>`);
 }
@@ -431,6 +431,7 @@ Object.assign(ACT, {
     await saveSale(() => POST(`/sales/${app.cache.sale.id}/void`, { reason }));
   },
   printreceipt: () => printDoc(receiptHtml(app.cache.sale)),
+  sendreceipt: () => { const s = app.cache.sale; sendPdf(`/api/sales/${s.id}/receipt.pdf`, `Brenham-Repair-receipt-S-${s.number}.pdf`, { name: s.customer_name, phone: s.customer_phone, email: s.customer_email, pref: s.contact_pref }); },
   signstart: () => signaturePad(),
   signclear: () => { const cv = $('#sigc'); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); cv.dataset.inked = ''; },
   signcancel: () => renderSale(app.cache.sale),

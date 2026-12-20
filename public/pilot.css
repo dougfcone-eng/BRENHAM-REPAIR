@@ -81,3 +81,7 @@ body.practice header{background:#3a2412}
 .owedcust{margin-bottom:14px}
 .daymoney dt .pill{min-width:150px;text-align:center}
 .list a .btnlink{min-height:40px}
+.sheet{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center;z-index:30;padding:16px}
+.sheetin{background:var(--card);border-radius:16px;padding:18px 20px;max-width:560px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+.sheetin h3{margin:0 0 8px;font-size:19px;word-break:break-word}
+.sheetin .pri{width:100%}

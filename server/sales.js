@@ -5,6 +5,7 @@
 const express = require('express');
 const db = require('./db');
 const auth = require('./auth');
+const pdf = require('./pdf');
 
 const TZ = 'America/Chicago';
 const LOCAL_DATE = col => `(${col} AT TIME ZONE '${TZ}')::date`;
@@ -98,7 +99,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
 
   const SALE_COLS = `s.id, s.number, s.customer_id, s.wo_id, s.status, s.tax_mode, s.tax_rate, s.ag_number, s.ag_expired_ok,
     s.exempt_note, s.notes, s.subtotal, s.taxable_sub, s.tax, s.total, s.created_by, s.created_at, s.paid_at, s.voided_at,
-    s.void_reason, s.signed_name, s.signed_at, (s.signature IS NOT NULL) AS signed, c.name AS customer_name, c.company AS customer_company, c.ag_number AS customer_ag_number,
+    s.void_reason, s.signed_name, s.signed_at, (s.signature IS NOT NULL) AS signed, c.name AS customer_name, c.company AS customer_company, c.email AS customer_email, c.contact_pref, c.ag_number AS customer_ag_number,
     c.ag_expires AS customer_ag_expires, w.tag AS wo_tag, w.number AS wo_number, st.name AS created_by_name,
     (SELECT phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY position LIMIT 1) AS customer_phone,
     COALESCE((SELECT sum(amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid`;
@@ -382,6 +383,17 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     res.setHeader('Content-Type', 'image/png');
     res.setHeader('Cache-Control', 'private, no-store');
     res.send(s.signature);
+  }));
+
+  // Receipt as a PDF, to email or text from the device's share menu
+  r.get('/sales/:id/receipt.pdf', counter, wrap(async (req, res) => {
+    const s = await loadSale(Number(req.params.id));
+    const sig = s.signed ? (await db.one('SELECT signature FROM sales WHERE id=$1', [s.id])).signature : null;
+    const buf = await pdf.receipt(s, await setting('shop', {}), sig);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="Brenham-Repair-receipt-S-${s.number}.pdf"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(buf);
   }));
 
   // A sale with nothing to pay (all warranty, or no charge) can be finished as-is
