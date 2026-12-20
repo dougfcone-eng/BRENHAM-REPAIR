@@ -220,11 +220,11 @@ async function pageHome() {
   const waiting = claims.filter(c => c.status === 'submitted').length;
   frame('#/', `
     <form class="lookup" data-form="taglookup"><label for="tl" style="color:var(--ink);font-size:17px">Find a repair</label>
-      <input id="tl" name="q" placeholder="Tag #, phone or name" autocomplete="off" style="width:min(360px,100%);font-size:19px;text-align:left"><button class="pri">Find</button></form>
+      <input id="tl" name="q" data-act-input="wofind" placeholder="Tag #, phone or name" autocomplete="off" style="width:min(360px,100%);font-size:19px;text-align:left"><button class="pri">Find</button></form>
     <div class="findhelp">
-      <p><b>Type any one of these, then tap Find:</b></p>
+      <p><b>Start typing any one of these. Matches show up as you type:</b></p>
       <ul>
-        <li><span class="pill c-b">Tag number</span> the number on the paper tag, like <b>1042</b>. Opens that repair right away.</li>
+        <li><span class="pill c-b">Tag number</span> the number on the paper tag, like <b>1042</b>. Tap <b>Find</b> to jump straight to it.</li>
         <li><span class="pill c-g">Phone number</span> all of it or just the last 4, like <b>0201</b>. Shows that customer's repairs.</li>
         <li><span class="pill c-p">Name</span> first or last name, or the company, like <b>Smith</b>.</li>
         <li><span class="pill c-o">Serial or machine</span> like <b>TimeCutter</b> or part of the serial number.</li>
@@ -392,6 +392,31 @@ function agWarn(c) {
 }
 
 let searchT;
+
+// Repair search on the home screen. Runs as you type (go = false) and when
+// Find is tapped (go = true, which opens a single clear match).
+let findSeq = 0;
+async function findRepairs(qv, go) {
+  const out = $('#wofind'), help = $('.findhelp');
+  if (!out) return;
+  const my = ++findSeq;
+  if (qv.length < 2 && !(go && qv)) { out.innerHTML = ''; if (help) help.hidden = false; return; }
+  try {
+    const list = await GET('/work-orders?which=search&q=' + encodeURIComponent(qv));
+    if (my !== findSeq || !document.contains(out)) return; // a newer search already started
+    const open = list.filter(w => !['picked_up', 'cancelled'].includes(w.status));
+    if (go) {
+      const hit = /^\d{1,4}$/.test(qv) && open.find(w => w.tag === Number(qv));
+      if (hit) { location.hash = '#/repair/' + hit.id; return; }
+      if (list.length === 1) { location.hash = '#/repair/' + list[0].id; return; }
+    }
+    if (help) help.hidden = true;
+    out.innerHTML = list.length
+      ? `<p class="hint" style="margin:0">${open.length} in the shop${list.length > open.length ? `, ${list.length - open.length} picked up before` : ''}</p>` +
+        list.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${w.tag} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')
+      : `<p class="empty">No repair found for "${esc(qv)}". <a href="#/customers">Search customers</a> instead.</p>`;
+  } catch (e) { oops(e); }
+}
 function customerSearch(input, targetSel, linkFn) {
   clearTimeout(searchT);
   const qv = input.value.trim();
@@ -794,25 +819,8 @@ const FORM = {
   setup: async f => {
     try { app.me = await POST('/setup', f); await afterLogin(); } catch (e) { $('#err').textContent = e.message; }
   },
-  taglookup: async f => {
-    const qv = (f.q || '').trim();
-    if (!qv) return;
-    try {
-      const list = await GET('/work-orders?which=search&q=' + encodeURIComponent(qv));
-      const open = list.filter(w => !['picked_up', 'cancelled'].includes(w.status));
-      // A tag number on one open repair goes straight to it
-      if (/^\d{1,4}$/.test(qv)) {
-        const hit = open.find(w => w.tag === Number(qv));
-        if (hit) { location.hash = '#/repair/' + hit.id; return; }
-      }
-      if (list.length === 1) { location.hash = '#/repair/' + list[0].id; return; }
-      $('.findhelp')?.remove();
-      $('#wofind').innerHTML = list.length
-        ? `<p class="hint" style="margin:0">${open.length} in the shop${list.length > open.length ? `, ${list.length - open.length} picked up before` : ''}</p>` +
-          list.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${w.tag} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')
-        : `<p class="empty">No repair found for "${esc(qv)}". <a href="#/customers">Search customers</a> instead.</p>`;
-    } catch (e) { oops(e); }
-  },
+  // Find button or Enter: open the repair if there's one clear match
+  taglookup: f => findRepairs((f.q || '').trim(), true),
   wo: async f => {
     const w = app.cache.wo;
     try { await PATCH('/work-orders/' + w.id, { ...f, tag: Number(f.tag) }); toast('Saved'); refresh(); } catch (e) { oops(e); }
@@ -906,6 +914,11 @@ document.addEventListener('submit', e => {
 
 document.addEventListener('input', e => {
   const t = e.target.dataset.actInput;
+  if (t === 'wofind') {
+    clearTimeout(searchT);
+    const qv = e.target.value.trim();
+    searchT = setTimeout(() => findRepairs(qv, false), 250);
+  }
   if (t === 'csearch') customerSearch(e.target, '#cresults', c => `<button class="sm pri" data-act="pickcust" data-id="${c.id}">Pick</button>`);
   if (t === 'clist') {
     clearTimeout(searchT);
