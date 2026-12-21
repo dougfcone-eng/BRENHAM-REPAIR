@@ -14,6 +14,15 @@ const str = (v, max = 2000) => (v == null ? '' : String(v).trim().slice(0, max))
 const dateOrNull = v => (v ? fl.isoDate(v) : null);
 const numOrNull = v => (v === '' || v == null || isNaN(Number(v)) ? null : Number(v));
 
+// Tag as people say it: 1234, or Y-1234
+const TAG_LABEL = a => `(CASE WHEN ${a}.tag_prefix = '' THEN ${a}.tag::text ELSE ${a}.tag_prefix || '-' || ${a}.tag::text END)`;
+const tagLabel = t => (t.prefix ? `${t.prefix}-${t.tag}` : String(t.tag));
+// Reads "1234", "Y1234", "y-1234" or "Y 1234"
+function parseTag(v) {
+  const m = String(v ?? '').trim().match(/^([yY])?\s*-?\s*(\d{1,4})$/);
+  if (!m) throw new Bad('Tags are 4 numbers (1234), or Y and 4 numbers (Y-1234).');
+  return { prefix: m[1] ? 'Y' : '', tag: Number(m[2]) };
+}
 const STATUSES = ['checked_in', 'diagnosing', 'waiting_parts', 'in_repair', 'ready', 'picked_up', 'cancelled'];
 const CONTACT = ['text', 'email', 'both', 'call'];
 const ROLES = ['owner', 'manager', 'counter', 'tech'];
@@ -162,7 +171,7 @@ r.get('/customers/:id', wrap(async (req, res) => {
   if (!c) throw new Bad('Customer not found.', 404);
   const units = await db.all('SELECT * FROM units WHERE customer_id = $1 ORDER BY created_at DESC', [id]);
   const repairs = await db.all(
-    `SELECT w.id, w.number, w.tag, w.status, w.unit_text, w.problem, w.created_at, w.closed_at
+    `SELECT w.id, w.number, w.tag, ${TAG_LABEL('w')} AS tag_label, w.status, w.unit_text, w.problem, w.created_at, w.closed_at
      FROM work_orders w WHERE w.customer_id = $1 ORDER BY w.created_at DESC LIMIT 100`, [id]);
   const claims = await db.all(
     'SELECT id, number, brand, model, status, amount, created_at FROM warranty_claims WHERE customer_id = $1 ORDER BY created_at DESC', [id]);
@@ -335,7 +344,7 @@ r.patch('/units/:id', auth.requireRole('tech'), wrap(async (req, res) => {
 
 // ---------- Repairs (work orders) ----------
 
-const WO_COLS = `w.*, c.name AS customer_name, c.contact_pref, c.email AS customer_email,
+const WO_COLS = `w.*, ${TAG_LABEL('w')} AS tag_label, c.name AS customer_name, c.contact_pref, c.email AS customer_email,
   (SELECT p.phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY p.position LIMIT 1) AS customer_phone,
   t.name AS tech_name, t.color AS tech_color,
   u.brand AS unit_brand, u.model AS unit_model, u.warranty_until,
@@ -353,15 +362,18 @@ r.get('/work-orders', wrap(async (req, res) => {
     const qs = str(req.query.q, 100);
     const digits = qs.replace(/\D/g, '');
     if (!qs) return res.json([]);
-    const tag = /^\d{1,4}$/.test(qs) ? Number(qs) : -1;
+    // "1234" finds 1234 and Y-1234; "Y12" finds Y tags starting with 12
+    const ym = qs.match(/^[yY]\s*-?\s*(\d{0,4})$/);
+    const tq = ym ? ym[1] : /^\d{1,4}$/.test(qs) ? qs : '';
+    const tag = tq ? Number(tq) : -1;
+    const onlyY = !!ym;
     return res.json(await db.all(
       `SELECT ${WO_COLS} ${WO_FROM}
-       WHERE w.tag = $1
-          OR ($1 >= 0 AND w.tag::text LIKE $4 || '%')
+       WHERE (($1 >= 0 OR $5) AND (NOT $5 OR w.tag_prefix = 'Y') AND (w.tag = $1 OR w.tag::text LIKE $4 || '%'))
           OR (length($2) >= 3 AND EXISTS (SELECT 1 FROM customer_phones p WHERE p.customer_id = c.id AND p.phone LIKE '%' || $2 || '%'))
           OR c.name ILIKE $3 OR c.company ILIKE $3 OR w.serial ILIKE $3 OR w.unit_text ILIKE $3
-       ORDER BY (w.status IN ('picked_up','cancelled')), (w.tag = $1) DESC, w.created_at DESC LIMIT 50`,
-      [tag, digits, `%${qs}%`, qs]));
+       ORDER BY (w.status IN ('picked_up','cancelled')), (w.tag = $1) DESC, (w.tag_prefix = '') DESC, w.created_at DESC LIMIT 50`,
+      [tag, ym ? '' : digits, `%${qs}%`, tq, onlyY]));
   }
   res.json(await db.all(`SELECT ${WO_COLS} ${WO_FROM} WHERE ${where} ORDER BY w.created_at ${which === 'open' ? 'ASC' : 'DESC'} LIMIT 500`));
 }));
@@ -387,7 +399,7 @@ r.get('/work-orders/:id/ticket.pdf', wrap(async (req, res) => {
   const shop = (await db.one("SELECT value FROM settings WHERE key='shop'"))?.value || {};
   const buf = await require('./pdf').ticket(w, shop);
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `inline; filename="Brenham-Repair-tag-${w.tag}.pdf"`);
+  res.setHeader('Content-Disposition', `inline; filename="Brenham-Repair-tag-${w.tag_label}.pdf"`);
   res.setHeader('Cache-Control', 'private, no-store');
   res.send(buf);
 }));
@@ -402,26 +414,27 @@ r.get('/tags/free', wrap(async (_req, res) => {
   const { min, max } = await tagRange();
   const row = await db.one(
     `SELECT g AS tag FROM generate_series($1::int, $2::int) g
-     WHERE NOT EXISTS (SELECT 1 FROM work_orders w WHERE w.tag = g AND w.status NOT IN ('picked_up','cancelled'))
+     WHERE NOT EXISTS (SELECT 1 FROM work_orders w WHERE w.tag = g AND w.tag_prefix = '' AND w.status NOT IN ('picked_up','cancelled'))
      ORDER BY g LIMIT 1`, [min, max]);
   const open = await db.one("SELECT count(*)::int AS n FROM work_orders WHERE status NOT IN ('picked_up','cancelled')");
   res.json({ tag: row ? row.tag : null, min, max, in_use: open.n });
 }));
 
 r.get('/tags/:tag', wrap(async (req, res) => {
+  const t = parseTag(req.params.tag);
   const w = await db.one(
     `SELECT w.id, w.number, c.name AS customer_name FROM work_orders w JOIN customers c ON c.id = w.customer_id
-     WHERE w.tag = $1 AND w.status NOT IN ('picked_up','cancelled')`, [Number(req.params.tag)]);
-  res.json({ free: !w, repair: w });
+     WHERE w.tag = $1 AND w.tag_prefix = $2 AND w.status NOT IN ('picked_up','cancelled')`, [t.tag, t.prefix]);
+  res.json({ free: !w, repair: w, label: tagLabel(t) });
 }));
 
-async function checkTag(tag, exceptId = 0) {
+async function checkTag(t, exceptId = 0) {
   const { min, max } = await tagRange();
-  if (!Number.isInteger(tag) || tag < min || tag > max) throw new Bad(`Tag number must be ${min} to ${max}.`);
+  if (!Number.isInteger(t.tag) || t.tag < min || t.tag > max) throw new Bad(`Tag number must be ${min} to ${max}${t.prefix ? ` (after the ${t.prefix})` : ''}.`);
   const w = await db.one(
     `SELECT w.number, c.name FROM work_orders w JOIN customers c ON c.id = w.customer_id
-     WHERE w.tag = $1 AND w.status NOT IN ('picked_up','cancelled') AND w.id <> $2`, [tag, exceptId]);
-  if (w) throw new Bad(`Tag ${tag} is already on ${w.name}'s repair #${w.number}. Use another tag.`, 409);
+     WHERE w.tag = $1 AND w.tag_prefix = $2 AND w.status NOT IN ('picked_up','cancelled') AND w.id <> $3`, [t.tag, t.prefix, exceptId]);
+  if (w) throw new Bad(`Tag ${tagLabel(t)} is already on ${w.name}'s repair #${w.number}. Use another tag.`, 409);
 }
 
 const STATUS_NAMES = {
@@ -433,8 +446,8 @@ r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
   const b = req.body || {};
   const cid = Number(b.customer_id);
   if (!(await db.one('SELECT id FROM customers WHERE id=$1', [cid]))) throw new Bad('Pick a customer.');
-  const tag = Number(b.tag);
-  await checkTag(tag);
+  const t = parseTag(b.tag);
+  await checkTag(t);
   let unitId = b.unit_id ? Number(b.unit_id) : null;
   let unitText = str(b.unit_text, 200);
   let serial = str(b.serial, 80);
@@ -453,15 +466,15 @@ r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
   let w;
   try {
     w = await db.one(
-      `INSERT INTO work_orders(tag, customer_id, unit_id, unit_text, serial, problem, tech_id, promised_on, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, number, tag`,
-      [tag, cid, unitId, unitText, serial, str(b.problem, 4000), techId, dateOrNull(b.promised_on), req.staff.id]);
+      `INSERT INTO work_orders(tag, tag_prefix, customer_id, unit_id, unit_text, serial, problem, tech_id, promised_on, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, number, tag, ${TAG_LABEL('work_orders')} AS tag_label`,
+      [t.tag, t.prefix, cid, unitId, unitText, serial, str(b.problem, 4000), techId, dateOrNull(b.promised_on), req.staff.id]);
   } catch (e) {
-    if (e.code === '23505') throw new Bad(`Tag ${tag} was just used on another repair. Pick another tag.`, 409);
+    if (e.code === '23505') throw new Bad(`Tag ${tagLabel(t)} was just used on another repair. Pick another tag.`, 409);
     throw e;
   }
   await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status','Checked in')", [w.id, req.staff.id]);
-  await log(req.staff.id, 'wo_add', `#${w.number} tag ${tag}`);
+  await log(req.staff.id, 'wo_add', `#${w.number} tag ${w.tag_label}`);
   res.json(w);
 }));
 
@@ -475,15 +488,16 @@ r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
   const closed = ['picked_up', 'cancelled'];
   if (closed.includes(cur.status) && !closed.includes(status)) {
     // Reopening: the tag may be on another repair by now
-    await checkTag(cur.tag, id);
+    await checkTag({ tag: cur.tag, prefix: cur.tag_prefix }, id);
   }
   if (status === 'cancelled' && cur.status !== 'cancelled' && !['manager', 'owner', 'counter'].includes(req.staff.role)) {
     throw new Bad('Ask the counter or a manager to cancel a repair.', 403);
   }
-  const tag = b.tag !== undefined ? Number(b.tag) : cur.tag;
-  if (tag !== cur.tag && !closed.includes(status)) await checkTag(tag, id);
+  const t = b.tag !== undefined ? parseTag(b.tag) : { tag: cur.tag, prefix: cur.tag_prefix };
+  if ((t.tag !== cur.tag || t.prefix !== cur.tag_prefix) && !closed.includes(status)) await checkTag(t, id);
+  const curLabel = tagLabel({ tag: cur.tag, prefix: cur.tag_prefix });
   const f = {
-    tag,
+    tag: t.tag, tag_prefix: t.prefix,
     unit_text: b.unit_text !== undefined ? str(b.unit_text, 200) : cur.unit_text,
     serial: b.serial !== undefined ? str(b.serial, 80) : cur.serial,
     problem: b.problem !== undefined ? str(b.problem, 4000) : cur.problem,
@@ -496,17 +510,17 @@ r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
   try {
     w = await db.one(
       `UPDATE work_orders SET status=$2, tag=$3, unit_text=$4, serial=$5, problem=$6, tech_id=$7, promised_on=$8,
-         estimate=$9, labor_hours=$10, updated_at=now(),
+         estimate=$9, labor_hours=$10, tag_prefix=$11, updated_at=now(),
          closed_at = CASE WHEN $2 IN ('picked_up','cancelled') THEN COALESCE(closed_at, now()) ELSE NULL END
-       WHERE id=$1 RETURNING id, number, status, tag`,
-      [id, status, f.tag, f.unit_text, f.serial, f.problem, f.tech_id, f.promised_on, f.estimate, f.labor_hours]);
+       WHERE id=$1 RETURNING id, number, status, tag, ${TAG_LABEL('work_orders')} AS tag_label`,
+      [id, status, f.tag, f.unit_text, f.serial, f.problem, f.tech_id, f.promised_on, f.estimate, f.labor_hours, f.tag_prefix]);
   } catch (e) {
-    if (e.code === '23505') throw new Bad(`Tag ${f.tag} is on another open repair.`, 409);
+    if (e.code === '23505') throw new Bad(`Tag ${tagLabel(t)} is on another open repair.`, 409);
     throw e;
   }
   if (status !== cur.status) {
     await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",
-      [id, req.staff.id, STATUS_NAMES[status] + (status === 'picked_up' ? ` (tag ${cur.tag} is free again)` : '')]);
+      [id, req.staff.id, STATUS_NAMES[status] + (status === 'picked_up' ? ` (tag ${curLabel} is free again)` : '')]);
   }
   if (f.tech_id !== cur.tech_id) {
     const t = f.tech_id ? await db.one('SELECT name FROM staff WHERE id=$1', [f.tech_id]) : null;
@@ -556,7 +570,7 @@ r.delete('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {
 
 // ---------- Warranty claims ----------
 
-const CLAIM_COLS = `k.*, c.name AS customer_name, w.number AS wo_number, w.tag AS wo_tag`;
+const CLAIM_COLS = `k.*, c.name AS customer_name, w.number AS wo_number, ${TAG_LABEL('w')} AS wo_tag`;
 const CLAIM_FROM = `FROM warranty_claims k LEFT JOIN customers c ON c.id = k.customer_id LEFT JOIN work_orders w ON w.id = k.wo_id`;
 
 r.get('/claims', wrap(async (req, res) => {

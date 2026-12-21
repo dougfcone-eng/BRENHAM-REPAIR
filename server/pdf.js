@@ -143,8 +143,8 @@ function drawStatement(doc, st, shop, invoices) {
 }
 
 function ticket(w, shop) {
-  return make(`Repair ticket tag ${w.tag}`, doc => {
-    header(doc, shop, `Repair ticket · tag ${w.tag}`, `Repair #${w.number} · checked in ${fmtWhen(w.created_at)}`);
+  return make(`Repair ticket tag ${w.tag_label}`, doc => {
+    header(doc, shop, `Repair ticket · tag ${w.tag_label}`, `Repair #${w.number} · checked in ${fmtWhen(w.created_at)}`);
     const pairs = [['Customer', w.customer_name], ['Phone', fmtPhone(w.customer_phone)], ['Machine', w.unit_text], ['Serial', w.serial],
       ['Promised by', fmtDate(w.promised_on)], ['Estimate', w.estimate != null ? money(w.estimate) : '']].filter(p => p[1]);
     for (const [k, v] of pairs) {
@@ -161,7 +161,7 @@ function ticket(w, shop) {
       for (const l of w.lines) row(doc, `${l.kind === 'labor' ? 'Labor: ' : ''}${l.description}${l.part_no ? '  ' + l.part_no : ''}${l.qty !== 1 ? ` × ${l.qty}` : ''}${l.warranty ? '  (warranty)' : ''}`, l.warranty ? 'covered' : money(l.qty * l.price));
     }
     doc.moveDown(1.2).font('Helvetica').fontSize(10).fillColor('#444')
-      .text(`Keep this ticket. Your machine is on tag ${w.tag}. Call ${shop.phone || 'us'} to check on it.`, { width: 504 });
+      .text(`Keep this ticket. Your machine is on tag ${w.tag_label}. Call ${shop.phone || 'us'} to check on it.`, { width: 504 });
   });
 }
 

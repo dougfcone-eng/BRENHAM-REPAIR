@@ -103,7 +103,10 @@ CREATE TABLE IF NOT EXISTS work_orders (
   closed_at   timestamptz
 );
 -- A tag can be on only one open repair at a time; it frees up at pickup.
-CREATE UNIQUE INDEX IF NOT EXISTS work_orders_open_tag ON work_orders(tag)
+-- Some tags have a Y in front (Y-1234). Y-1234 and 1234 are different tags.
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS tag_prefix text NOT NULL DEFAULT '' CHECK (tag_prefix IN ('', 'Y'));
+DROP INDEX IF EXISTS work_orders_open_tag;
+CREATE UNIQUE INDEX IF NOT EXISTS work_orders_open_tag2 ON work_orders(tag_prefix, tag)
   WHERE status NOT IN ('picked_up','cancelled');
 CREATE INDEX IF NOT EXISTS work_orders_cust ON work_orders(customer_id);
 CREATE INDEX IF NOT EXISTS work_orders_status ON work_orders(status);

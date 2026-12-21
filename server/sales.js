@@ -100,7 +100,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
   const SALE_COLS = `s.id, s.number, s.customer_id, s.wo_id, s.status, s.tax_mode, s.tax_rate, s.ag_number, s.ag_expired_ok,
     s.exempt_note, s.notes, s.subtotal, s.taxable_sub, s.tax, s.total, s.created_by, s.created_at, s.paid_at, s.voided_at,
     s.void_reason, s.signed_name, s.signed_at, (s.signature IS NOT NULL) AS signed, c.name AS customer_name, c.company AS customer_company, c.email AS customer_email, c.contact_pref, c.rcpt_print, c.rcpt_text, c.rcpt_email, c.ag_number AS customer_ag_number,
-    c.ag_expires AS customer_ag_expires, w.tag AS wo_tag, w.number AS wo_number, st.name AS created_by_name,
+    c.ag_expires AS customer_ag_expires, (CASE WHEN w.tag_prefix = '' THEN w.tag::text ELSE w.tag_prefix || '-' || w.tag::text END) AS wo_tag, w.number AS wo_number, st.name AS created_by_name,
     (SELECT phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY position LIMIT 1) AS customer_phone,
     COALESCE((SELECT sum(amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid`;
   const SALE_FROM = `FROM sales s LEFT JOIN customers c ON c.id = s.customer_id LEFT JOIN work_orders w ON w.id = s.wo_id
@@ -302,7 +302,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     await c.query(`UPDATE items i SET on_hand = i.on_hand - x.qty, updated_at = now()
       FROM (SELECT item_id, sum(qty) AS qty FROM sale_lines WHERE sale_id=$1 AND item_id IS NOT NULL GROUP BY item_id) x WHERE i.id = x.item_id`, [id]);
     if (s.wo_id) {
-      const w = (await c.query('SELECT status, tag FROM work_orders WHERE id=$1', [s.wo_id])).rows[0];
+      const w = (await c.query("SELECT status, CASE WHEN tag_prefix = '' THEN tag::text ELSE tag_prefix || '-' || tag::text END AS tag FROM work_orders WHERE id=$1", [s.wo_id])).rows[0];
       if (w && !['picked_up', 'cancelled'].includes(w.status)) {
         await c.query("UPDATE work_orders SET status='picked_up', closed_at=now(), updated_at=now() WHERE id=$1", [s.wo_id]);
         await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",

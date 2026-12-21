@@ -8,6 +8,9 @@ const fmtPhone = p => (p && p.length === 10 ? `(${p.slice(0, 3)}) ${p.slice(3, 6
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const fmtDate = d => (d ? new Date(String(d).length === 10 ? d + 'T12:00:00' : d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '');
 const fmtWhen = d => (d ? new Date(d).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+// Tag from the check-in box and the Y button: "1234" or "Y1234"
+const tagFrom = (digits, y) => { const d = String(digits || '').trim().replace(/^[yY]\s*-?\s*/, m => { y = true; return ''; }); return /^\d{1,4}$/.test(d) ? (y ? 'Y' : '') + d : null; };
+const tagShow = t => (t && t[0] === 'Y' ? 'Y-' + t.slice(1) : t);
 const daysSince = d => Math.floor((Date.now() - new Date(d).getTime()) / 864e5);
 
 const STAT = {
@@ -238,7 +241,7 @@ async function pageHome() {
     <div class="findhelp">
       <p><b>Start typing any one of these. Repairs and customers show up as you type:</b></p>
       <ul>
-        <li><span class="pill c-b">Tag number</span> the number on the paper tag, like <b>1042</b>. Tap <b>Find</b> to jump straight to it.</li>
+        <li><span class="pill c-b">Tag number</span> the number on the paper tag, like <b>1042</b> or <b>Y1042</b>. Tap <b>Find</b> to jump straight to it.</li>
         <li><span class="pill c-g">Phone number</span> all of it or just the last 4, like <b>0201</b>. Shows that customer's repairs.</li>
         <li><span class="pill c-p">Name</span> first or last name, or the company, like <b>Smith</b>.</li>
         <li><span class="pill c-o">Serial or machine</span> like <b>TimeCutter</b> or part of the serial number.</li>
@@ -269,7 +272,7 @@ async function pageBoard(filter) {
   const card = w => {
     const late = w.promised_on && w.promised_on < today() && w.status !== 'ready';
     const d = daysSince(w.created_at);
-    return `<a class="card ${STAT[w.status][1]}" href="#/repair/${w.id}"><b><span class="tagno">${w.tag}</span>${esc(w.customer_name)}</b>
+    return `<a class="card ${STAT[w.status][1]}" href="#/repair/${w.id}"><b><span class="tagno">${esc(w.tag_label)}</span>${esc(w.customer_name)}</b>
       <span>${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''}</span>
       <span class="pb">${esc(w.problem).slice(0, 90)}</span>
       <small>${d === 0 ? 'In today' : `In ${d} day${d === 1 ? '' : 's'}`}${w.tech_name ? ' · ' + esc(w.tech_name) : ''}${w.claim_count ? ' · Warranty' : ''}</small>
@@ -277,7 +280,7 @@ async function pageBoard(filter) {
   };
   let body;
   if (closed) {
-    body = wos.length ? `<div class="list">${wos.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${w.tag} · ${esc(w.customer_name)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div>` : '<p class="empty">No closed repairs in the last 60 days.</p>';
+    body = wos.length ? `<div class="list">${wos.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div>` : '<p class="empty">No closed repairs in the last 60 days.</p>';
   } else {
     const cols = filter === 'ready' ? ['ready'] : BOARD;
     body = `<div class="board">${cols.map(s => {
@@ -303,7 +306,7 @@ async function pageRepair(id) {
   const partsTotal = w.lines.reduce((s, l) => s + l.qty * l.price, 0);
   const custTotal = w.lines.filter(l => !l.warranty).reduce((s, l) => s + l.qty * l.price, 0);
   frame('#/repairs', `
-    <div class="bar"><h2><span class="big-tag ${st[1]}">${w.tag}</span>${esc(w.customer_name)}</h2>${pill(st)}</div>
+    <div class="bar"><h2><span class="big-tag ${st[1]}">${esc(w.tag_label)}</span>${esc(w.customer_name)}</h2>${pill(st)}</div>
     <p class="mut" style="margin-top:-6px">Repair #${w.number} · checked in ${fmtWhen(w.created_at)}${w.closed_at ? ' · closed ' + fmtWhen(w.closed_at) : ''}</p>
     <div class="grid2">
       <div>
@@ -314,7 +317,7 @@ async function pageRepair(id) {
             ${isCounter() ? '<button class="pri" data-act="checkout">Check out and take payment</button>' : ''}
             <button data-act="pickup">Picked up (charged in Flyntlok)</button>
             ${isCounter() ? '<button data-act="cancelwo">Cancel repair</button>' : ''}</div>
-            <p class="hint"><b>Check out</b> puts the parts and labor on a sale (warranty lines left off). When it's paid, the repair is marked picked up and tag ${w.tag} is free.</p>`
+            <p class="hint"><b>Check out</b> puts the parts and labor on a sale (warranty lines left off). When it's paid, the repair is marked picked up and tag ${esc(w.tag_label)} is free.</p>`
             : `<div class="note">${st[0]} ${fmtWhen(w.closed_at)}. <button class="sm" data-act="reopen">Reopen</button></div>`}
         </div>
         <form class="panel form" data-form="wo" style="margin-top:16px;max-width:none"><h3>Details</h3>
@@ -323,7 +326,7 @@ async function pageRepair(id) {
           <div class="row" style="margin-top:10px">
             <label>Technician<select name="tech_id"><option value="">Nobody yet</option>${techs.map(s => `<option value="${s.id}" ${s.id === w.tech_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
             <label>Promised by<input type="date" name="promised_on" value="${esc(w.promised_on || '')}"></label>
-            <label>Tag number<input name="tag" inputmode="numeric" value="${w.tag}" maxlength="4"></label>
+            <label>Tag number<input name="tag" value="${esc(w.tag_label)}" maxlength="6" autocapitalize="characters" autocomplete="off"></label>
             <label>Estimate given ($)<input name="estimate" inputmode="decimal" value="${w.estimate ?? ''}"></label>
           </div>
           <button class="pri">Save details</button>
@@ -387,8 +390,10 @@ async function pageCheckin(customerId) {
         <datalist id="brands">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
       </fieldset>
       <fieldset><legend>3. Tag and problem</legend>
-        <div class="row"><label>Tag number on the machine<input class="tagin" name="tag" inputmode="numeric" maxlength="4" value="" placeholder="0000" pattern="[0-9]{1,4}" autocomplete="off" data-act-input="tagcheck" required></label>
-          <div><p class="hint">Type the number from the paper tag you put on the machine. The app checks that it isn't already on another repair.</p><p id="tagmsg" class="tagok"></p></div></div>
+        <div class="row"><div><label for="tagin">Tag number on the machine</label>
+            <div class="tagrow"><label class="ytog" title="Y tag"><input type="checkbox" name="tag_y" data-act-change="tagcheck"><span>Y-</span></label>
+            <input id="tagin" class="tagin" name="tag" inputmode="numeric" maxlength="6" value="" placeholder="0000" autocomplete="off" data-act-input="tagcheck" required></div></div>
+          <div><p class="hint">Type the number from the paper tag you put on the machine. <b>Y tag?</b> Tap <b>Y-</b> first, so it reads Y-1234. The app checks that the tag isn't already on another repair.</p><p id="tagmsg" class="tagok"></p></div></div>
         <label>What's wrong? (what the customer said)<textarea name="problem" required></textarea></label>
         <div class="row" style="margin-top:10px">
           <label>Technician<select name="tech_id"><option value="">Assign later</option>${techs.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
@@ -425,14 +430,15 @@ async function findRepairs(qv, go) {
     if (my !== findSeq || !document.contains(out)) return; // a newer search already started
     const open = list.filter(w => !['picked_up', 'cancelled'].includes(w.status));
     if (go) {
-      const hit = /^\d{1,4}$/.test(qv) && open.find(w => w.tag === Number(qv));
+      const want = tagFrom(qv, false);
+      const hit = want && open.find(w => (w.tag_prefix || '') + w.tag === want);
       if (hit) { location.hash = '#/repair/' + hit.id; return; }
       if (list.length === 1) { location.hash = '#/repair/' + list[0].id; return; }
     }
     if (help) help.hidden = true;
     const repairsHtml = list.length
       ? `<p class="hint" style="margin:0"><b>Repairs:</b> ${open.length} in the shop${list.length > open.length ? `, ${list.length - open.length} picked up before` : ''}</p>` +
-        list.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${w.tag} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')
+        list.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')
       : `<p class="empty">No repairs found for "${esc(qv)}".</p>`;
     // Customers who match, so a new repair can be checked in from here
     const custHtml = custs.length
@@ -506,7 +512,7 @@ async function pageCustomer(id) {
       </div>
       <div id="custsales"></div>
       <div class="panel" style="margin-top:16px"><h3>Repairs</h3>
-        ${c.repairs.length ? `<div class="list">${c.repairs.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${w.tag}</b><span>${esc(w.unit_text)} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')}</div>` : '<p class="empty">No repairs yet.</p>'}
+        ${c.repairs.length ? `<div class="list">${c.repairs.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)}</b><span>${esc(w.unit_text)} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')}</div>` : '<p class="empty">No repairs yet.</p>'}
       </div>
       ${c.claims.length ? `<div class="panel" style="margin-top:16px"><h3>Warranty claims</h3><div class="list">${c.claims.map(k => `<a class="${CLAIM[k.status][1]}" href="#/claim/${k.id}"><b>W-${k.number} · ${esc(k.brand)} ${esc(k.model)}</b>${pill(CLAIM[k.status])}</a>`).join('')}</div></div>` : ''}
     </div></div>`);
@@ -800,7 +806,7 @@ async function sendPdf(url, fileName, who) {
 function woTicket(w) {
   const S = app.settings.shop || {};
   return `<div class="pr"><img class="plogo" src="/img/logo.jpg" alt=""><p class="pc">${esc(S.address)}<br>${esc(S.phone)}</p>
-    <p class="pc"><span class="bigtag">${w.tag}</span></p><h2>Repair #${w.number}</h2>
+    <p class="pc"><span class="bigtag">${esc(w.tag_label)}</span></p><h2>Repair #${w.number}</h2>
     <table><tr><td>Customer</td><td>${esc(w.customer_name)}</td></tr><tr><td>Phone</td><td>${esc(fmtPhone(w.customer_phone))}</td></tr>
     <tr><td>Machine</td><td>${esc(w.unit_text)}</td></tr>${w.serial ? `<tr><td>Serial</td><td>${esc(w.serial)}</td></tr>` : ''}
     <tr><td>Checked in</td><td>${fmtWhen(w.created_at)}</td></tr>${w.promised_on ? `<tr><td>Promised</td><td>${fmtDate(w.promised_on)}</td></tr>` : ''}</table>
@@ -848,8 +854,8 @@ const ACT = {
   },
   pickup: async () => {
     const w = app.cache.wo;
-    if (!confirm(`Mark tag ${w.tag} picked up? Charge the customer in Flyntlok.`)) return;
-    try { await PATCH('/work-orders/' + w.id, { status: 'picked_up' }); toast(`Picked up. Tag ${w.tag} is free.`); location.hash = '#/repairs'; } catch (e) { oops(e); }
+    if (!confirm(`Mark tag ${w.tag_label} picked up? Charge the customer in Flyntlok.`)) return;
+    try { await PATCH('/work-orders/' + w.id, { status: 'picked_up' }); toast(`Picked up. Tag ${w.tag_label} is free.`); location.hash = '#/repairs'; } catch (e) { oops(e); }
   },
   cancelwo: async () => {
     const w = app.cache.wo;
@@ -863,7 +869,7 @@ const ACT = {
   linewar: async (d, el) => { try { await PATCH('/lines/' + d.id, { warranty: el.checked }); refresh(); } catch (e) { oops(e); } },
   linedel: async d => { if (!confirm('Remove this line?')) return; try { await api('DELETE', '/lines/' + d.id); refresh(); } catch (e) { oops(e); } },
   printwo: () => printDoc(woTicket(app.cache.wo)),
-  sendwo: () => { const w = app.cache.wo; sendPdf(`/api/work-orders/${w.id}/ticket.pdf`, `Brenham-Repair-tag-${w.tag}.pdf`, { name: w.customer_name, phone: w.customer_phone, email: w.customer_email, pref: w.contact_pref }); },
+  sendwo: () => { const w = app.cache.wo; sendPdf(`/api/work-orders/${w.id}/ticket.pdf`, `Brenham-Repair-tag-${w.tag_label}.pdf`, { name: w.customer_name, phone: w.customer_phone, email: w.customer_email, pref: w.contact_pref }); },
   pdfshare: async () => {
     const f = app.cache.pdf?.file;
     if (!f) return;
@@ -910,7 +916,7 @@ const FORM = {
   taglookup: f => { clearTimeout(searchT); findRepairs((f.q || '').trim(), true); },
   wo: async f => {
     const w = app.cache.wo;
-    try { await PATCH('/work-orders/' + w.id, { ...f, tag: Number(f.tag) }); toast('Saved'); refresh(); } catch (e) { oops(e); }
+    try { await PATCH('/work-orders/' + w.id, f); toast('Saved'); refresh(); } catch (e) { oops(e); }
   },
   line: async f => {
     try { await POST(`/work-orders/${app.cache.wo.id}/lines`, f); refresh(); } catch (e) { oops(e); }
@@ -922,11 +928,13 @@ const FORM = {
     const c = app.cache.checkin.c;
     const btn = form.querySelector('button.pri'); btn.disabled = true;
     try {
-      if (!/^\d{1,4}$/.test(f.tag.trim())) { $('#err').textContent = 'Type the tag number from the paper tag.'; btn.disabled = false; $('[name=tag]').focus(); return; }
-      const body = { ...f, customer_id: c.id, tag: Number(f.tag) };
+      const tag = tagFrom(f.tag, f.tag_y);
+      if (!tag) { $('#err').textContent = 'Type the tag number from the paper tag.'; btn.disabled = false; $('[name=tag]').focus(); return; }
+      const body = { ...f, customer_id: c.id, tag };
+      delete body.tag_y;
       if (f.unit_id) { delete body.save_unit; }
       const w = await POST('/work-orders', body);
-      toast(`Checked in on tag ${w.tag}`);
+      toast(`Checked in on tag ${w.tag_label}`);
       if (f.print) { const full = await GET('/work-orders/' + w.id); printDoc(woTicket(full)); }
       location.hash = '#/repair/' + w.id;
     } catch (e) { $('#err').textContent = e.message; btn.disabled = false; }
@@ -1016,22 +1024,29 @@ document.addEventListener('input', e => {
     const qv = e.target.value.trim();
     searchT = setTimeout(async () => { try { $('#clist').innerHTML = custRows(await GET('/customers?q=' + encodeURIComponent(qv))); } catch (er) { oops(er); } }, 250);
   }
-  if (t === 'tagcheck') {
-    clearTimeout(searchT);
-    const v = e.target.value.trim();
-    searchT = setTimeout(async () => {
-      const m = $('#tagmsg');
-      if (!m) return;
-      if (!/^\d{1,4}$/.test(v)) { m.textContent = ''; return; }
-      try {
-        const r = await GET('/tags/' + Number(v));
-        if (!document.contains(m)) return;
-        m.style.color = r.free ? 'var(--ok)' : 'var(--red)';
-        m.textContent = r.free ? `Tag ${v} is free.` : `Tag ${v} is already on ${r.repair.customer_name}'s repair #${r.repair.number}.`;
-      } catch { m.textContent = ''; }
-    }, 300);
-  }
+  if (t === 'tagcheck') checkTagBox();
 });
+
+// Is the tag in the check-in box free? Runs as they type and when Y- is tapped
+function checkTagBox() {
+  clearTimeout(searchT);
+  const box = $('#tagin'), y = $('[name=tag_y]');
+  if (!box) return;
+  // Typed a Y? Move it to the Y- button
+  if (/^[yY]/.test(box.value)) { y.checked = true; box.value = box.value.replace(/^[yY]\s*-?\s*/, ''); }
+  const tag = tagFrom(box.value, y.checked);
+  searchT = setTimeout(async () => {
+    const m = $('#tagmsg');
+    if (!m) return;
+    if (!tag) { m.textContent = ''; return; }
+    try {
+      const r = await GET('/tags/' + tag);
+      if (!document.contains(m)) return;
+      m.style.color = r.free ? 'var(--ok)' : 'var(--red)';
+      m.textContent = r.free ? `Tag ${r.label} is free.` : `Tag ${r.label} is already on ${r.repair.customer_name}'s repair #${r.repair.number}.`;
+    } catch { m.textContent = ''; }
+  }, 300);
+}
 
 document.addEventListener('focusin', e => {
   if (e.target.matches('input[name=tag], #tl')) setTimeout(() => e.target.select(), 0);
@@ -1040,6 +1055,7 @@ document.addEventListener('focusin', e => {
 document.addEventListener('change', async e => {
   const t = e.target.dataset.actChange;
   if (t === 'unitpick') $('#newunit').hidden = !!e.target.value;
+  if (t === 'tagcheck') checkTagBox();
   if (t === 'agdoc') {
     const file = e.target.files[0];
     if (!file) return;
