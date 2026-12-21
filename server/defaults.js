@@ -24,6 +24,7 @@ module.exports = {
     card_processor: 'Gravity',
     // Boxes ticked for a new customer's monthly statement
     statement_defaults: { print: true, text: false, email: false },
+    receipt_defaults: { print: true, text: false, email: false },
     lenders: ['Sheffield Financial']
   }
 };

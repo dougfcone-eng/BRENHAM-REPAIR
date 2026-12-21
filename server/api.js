@@ -131,7 +131,7 @@ const agStatus = c => {
 };
 
 const CUST_COLS = `c.id, c.name, c.company, c.email, c.address, c.contact_pref, c.notes, c.ag_number, c.ag_expires,
-  c.stmt_print, c.stmt_text, c.stmt_email,
+  c.stmt_print, c.stmt_text, c.stmt_email, c.rcpt_print, c.rcpt_text, c.rcpt_email,
   c.ag_doc_type, (c.ag_doc IS NOT NULL) AS has_ag_doc, c.flyntlok_id, c.created_at, c.updated_at,
   COALESCE((SELECT json_agg(json_build_object('phone', p.phone, 'label', p.label) ORDER BY p.position)
             FROM customer_phones p WHERE p.customer_id = c.id), '[]') AS phones`;
@@ -206,12 +206,16 @@ function custFields(b, cur = {}) {
     ag_expires: b.ag_expires !== undefined ? dateOrNull(b.ag_expires) : cur.ag_expires ?? null,
     stmt_print: b.stmt_print !== undefined ? !!b.stmt_print : cur.stmt_print ?? true,
     stmt_text: b.stmt_text !== undefined ? !!b.stmt_text : cur.stmt_text ?? false,
-    stmt_email: b.stmt_email !== undefined ? !!b.stmt_email : cur.stmt_email ?? false
+    stmt_email: b.stmt_email !== undefined ? !!b.stmt_email : cur.stmt_email ?? false,
+    rcpt_print: b.rcpt_print !== undefined ? !!b.rcpt_print : cur.rcpt_print ?? true,
+    rcpt_text: b.rcpt_text !== undefined ? !!b.rcpt_text : cur.rcpt_text ?? false,
+    rcpt_email: b.rcpt_email !== undefined ? !!b.rcpt_email : cur.rcpt_email ?? false
   };
   if (!f.name) throw new Bad('Type the customer name.');
   if (f.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email)) throw new Bad('That email address does not look right.');
   if ((contact === 'email' || contact === 'both') && !f.email) throw new Bad('Add an email address, or pick text or call.');
   if (f.stmt_email && !f.email) throw new Bad('Add an email address to email their statement, or untick Email statement.');
+  if (f.rcpt_email && !f.email) throw new Bad('Add an email address to email their receipts, or untick Email receipts.');
   return f;
 }
 
@@ -220,15 +224,17 @@ r.post('/customers', auth.requireRole('counter'), wrap(async (req, res) => {
   // Statement boxes not sent: use the shop's defaults (Settings, Shop)
   const sd = (await db.one("SELECT value FROM settings WHERE key='statement_defaults'"))?.value || { print: true };
   for (const k of ['print', 'text', 'email']) if (b['stmt_' + k] === undefined) b['stmt_' + k] = !!sd[k] && (k !== 'email' || !!str(b.email));
+  const rd = (await db.one("SELECT value FROM settings WHERE key='receipt_defaults'"))?.value || { print: true };
+  for (const k of ['print', 'text', 'email']) if (b['rcpt_' + k] === undefined) b['rcpt_' + k] = !!rd[k] && (k !== 'email' || !!str(b.email));
   const f = custFields(b);
   const phones = cleanPhones(b.phones);
   if (!phones.length) throw new Bad('Add at least one phone number. It is the account number.');
   if ((f.contact_pref === 'text' || f.contact_pref === 'both' || f.contact_pref === 'call') && !phones.length) throw new Bad('Add a phone number.');
   const id = await db.tx(async c => {
     const row = (await c.query(
-      `INSERT INTO customers(name, company, email, address, notes, contact_pref, ag_number, ag_expires, stmt_print, stmt_text, stmt_email)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
-      [f.name, f.company, f.email, f.address, f.notes, f.contact_pref, f.ag_number, f.ag_expires, f.stmt_print, f.stmt_text, f.stmt_email])).rows[0];
+      `INSERT INTO customers(name, company, email, address, notes, contact_pref, ag_number, ag_expires, stmt_print, stmt_text, stmt_email, rcpt_print, rcpt_text, rcpt_email)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+      [f.name, f.company, f.email, f.address, f.notes, f.contact_pref, f.ag_number, f.ag_expires, f.stmt_print, f.stmt_text, f.stmt_email, f.rcpt_print, f.rcpt_text, f.rcpt_email])).rows[0];
     await savePhones(c, row.id, phones);
     return row.id;
   });
@@ -245,8 +251,8 @@ r.patch('/customers/:id', auth.requireRole('counter'), wrap(async (req, res) => 
   await db.tx(async c => {
     await c.query(
       `UPDATE customers SET name=$2, company=$3, email=$4, address=$5, notes=$6, contact_pref=$7,
-         ag_number=$8, ag_expires=$9, stmt_print=$10, stmt_text=$11, stmt_email=$12, updated_at=now() WHERE id=$1`,
-      [id, f.name, f.company, f.email, f.address, f.notes, f.contact_pref, f.ag_number, f.ag_expires, f.stmt_print, f.stmt_text, f.stmt_email]);
+         ag_number=$8, ag_expires=$9, stmt_print=$10, stmt_text=$11, stmt_email=$12, rcpt_print=$13, rcpt_text=$14, rcpt_email=$15, updated_at=now() WHERE id=$1`,
+      [id, f.name, f.company, f.email, f.address, f.notes, f.contact_pref, f.ag_number, f.ag_expires, f.stmt_print, f.stmt_text, f.stmt_email, f.rcpt_print, f.rcpt_text, f.rcpt_email]);
     if (b.phones !== undefined) {
       const phones = cleanPhones(b.phones);
       if (!phones.length) throw new Bad('Keep at least one phone number. It is the account number.');
@@ -648,7 +654,7 @@ r.get('/settings', wrap(async (_req, res) => {
   res.json(Object.fromEntries(rows.map(x => [x.key, x.value])));
 }));
 
-const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders', 'card_processor', 'statement_defaults'];
+const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders', 'card_processor', 'statement_defaults', 'receipt_defaults'];
 r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
   const b = req.body || {};
   for (const key of Object.keys(b)) {
@@ -670,7 +676,7 @@ r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
     if (key === 'warranty_labor_rate' || key === 'idle_lock_minutes' || key === 'drawer_float') v = Math.max(0, Number(v) || 0);
     if (key === 'sales_tax_rate') { v = Number(v); if (!(v >= 0 && v < 20)) throw new Bad('Sales tax rate looks wrong. Type it as a percent, like 8.25.'); }
     if (key === 'card_processor') v = str(v, 40);
-    if (key === 'statement_defaults') v = { print: !!(v && v.print), text: !!(v && v.text), email: !!(v && v.email) };
+    if (key === 'statement_defaults' || key === 'receipt_defaults') v = { print: !!(v && v.print), text: !!(v && v.text), email: !!(v && v.email) };
     if (key === 'lenders') v = (Array.isArray(v) ? v : []).map(x => str(x, 80)).filter(Boolean);
     await db.q('INSERT INTO settings(key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify(v)]);
   }

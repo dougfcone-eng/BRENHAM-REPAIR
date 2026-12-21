@@ -76,8 +76,15 @@ function renderSale(s, payWith) {
       ${s.wo_id ? `<a class="btnlink" href="#/repair/${s.wo_id}">Repair tag ${s.wo_tag}</a>` : ''}
       <a class="btnlink" href="#/sales">All sales</a></div>
     ${s.status === 'void' ? `<div class="warn c-n"><b>Voided</b> ${fmtWhen(s.voided_at)}: ${esc(s.void_reason)}</div>` : ''}
-    ${s.status === 'paid' ? `<div class="warn c-g" style="font-size:18px"><b>Paid in full.</b> ${fmtWhen(s.paid_at)}${s.wo_id ? ` · Repair tag ${s.wo_tag} is marked picked up.` : ''}
-      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="pri" data-act="printreceipt">Print receipt</button><button class="pri" data-act="sendreceipt">Email or text receipt</button><button data-act="newsale">+ New sale</button></div></div>` : ''}
+    ${s.status === 'paid' ? (() => {
+      // Their choice comes first and in color; walk-ins get both
+      const wantPrint = !s.customer_id || s.rcpt_print, wantSend = !s.customer_id || s.rcpt_text || s.rcpt_email;
+      const doc = s.payments.some(p => p.method === 'account') ? 'invoice' : 'receipt';
+      const how = s.customer_id ? [s.rcpt_print && 'print', s.rcpt_text && 'text', s.rcpt_email && 'email'].filter(Boolean) : [];
+      return `<div class="warn c-g" style="font-size:18px"><b>Paid in full.</b> ${fmtWhen(s.paid_at)}${s.wo_id ? ` · Repair tag ${s.wo_tag} is marked picked up.` : ''}
+      ${how.length ? `<br>${esc(s.customer_name)} wants their ${doc}: <b>${how.map(h => ({ print: 'printed', text: 'by text', email: 'by email' })[h]).join(' and ')}</b>${s.rcpt_email && s.customer_email ? ` (${esc(s.customer_email)})` : ''}` : ''}
+      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="${wantPrint ? 'pri' : ''}" data-act="printreceipt">Print ${doc}</button><button class="${wantSend ? 'pri' : ''}" data-act="sendreceipt">${s.rcpt_text && !s.rcpt_email ? 'Text' : s.rcpt_email && !s.rcpt_text ? 'Email' : 'Email or text'} ${doc}</button><button data-act="newsale">+ New sale</button></div></div>`;
+    })() : ''}
     <div class="grid2"><div>
       <div class="panel"><h3>1. Customer</h3>
         ${s.customer_id ? `<p style="margin:0"><a href="#/customer/${s.customer_id}"><b>${esc(s.customer_name)}</b></a>${s.customer_company ? ' · ' + esc(s.customer_company) : ''} · ${esc(fmtPhone(s.customer_phone))}

@@ -99,7 +99,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
 
   const SALE_COLS = `s.id, s.number, s.customer_id, s.wo_id, s.status, s.tax_mode, s.tax_rate, s.ag_number, s.ag_expired_ok,
     s.exempt_note, s.notes, s.subtotal, s.taxable_sub, s.tax, s.total, s.created_by, s.created_at, s.paid_at, s.voided_at,
-    s.void_reason, s.signed_name, s.signed_at, (s.signature IS NOT NULL) AS signed, c.name AS customer_name, c.company AS customer_company, c.email AS customer_email, c.contact_pref, c.ag_number AS customer_ag_number,
+    s.void_reason, s.signed_name, s.signed_at, (s.signature IS NOT NULL) AS signed, c.name AS customer_name, c.company AS customer_company, c.email AS customer_email, c.contact_pref, c.rcpt_print, c.rcpt_text, c.rcpt_email, c.ag_number AS customer_ag_number,
     c.ag_expires AS customer_ag_expires, w.tag AS wo_tag, w.number AS wo_number, st.name AS created_by_name,
     (SELECT phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY position LIMIT 1) AS customer_phone,
     COALESCE((SELECT sum(amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid`;

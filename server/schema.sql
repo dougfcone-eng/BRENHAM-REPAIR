@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS customers (
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS stmt_print boolean NOT NULL DEFAULT true;
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS stmt_text  boolean NOT NULL DEFAULT false;
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS stmt_email boolean NOT NULL DEFAULT false;
+-- How receipts and invoices go to them
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS rcpt_print boolean NOT NULL DEFAULT true;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS rcpt_text  boolean NOT NULL DEFAULT false;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS rcpt_email boolean NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX IF NOT EXISTS customers_flyntlok ON customers(flyntlok_id) WHERE flyntlok_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS customers_name ON customers(lower(name));
 

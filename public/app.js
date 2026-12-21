@@ -25,6 +25,9 @@ const ROLE = { owner: 'Owner', manager: 'Manager', counter: 'Counter', tech: 'Te
 const COLORS = { 'c-b': 'Blue', 'c-p': 'Purple', 'c-o': 'Orange', 'c-y': 'Gold', 'c-g': 'Green', 'c-r': 'Red', 'c-n': 'Gray' };
 // How the monthly statement goes out
 const STMT = { print: ['Print statement', 'c-n'], text: ['Text statement', 'c-b'], email: ['Email statement', 'c-p'] };
+const RCPT = { print: ['Print receipts', 'c-n'], text: ['Text receipts', 'c-b'], email: ['Email receipts', 'c-p'] };
+const rcptPills = c => Object.keys(RCPT).filter(k => c['rcpt_' + k]).map(k => pill(RCPT[k])).join(' ') || pill(['Receipts: not set', 'c-o']);
+const checkRow = (set, prefix, v) => `<div class="status-btns">${Object.entries(set).map(([k, m]) => `<label class="chk ${m[1]} radiobtn"><input type="checkbox" name="${prefix}${k}" ${v[k] ? 'checked' : ''}> ${m[0]}</label>`).join('')}</div>`;
 const stmtPills = c => Object.keys(STMT).filter(k => c['stmt_' + k]).map(k => pill(STMT[k])).join(' ') || pill(['Statement: not set', 'c-o']);
 const BRANDS = ['Toro', 'Scag', 'Exmark', 'EGO', 'ECHO', 'STIHL'];
 
@@ -478,7 +481,8 @@ async function pageCustomer(id) {
       <div class="panel"><h3>Contact</h3>
         <dl class="sum">${c.phones.map((p, i) => `<dt>${esc(p.label)}${i === 0 ? ' (account #)' : ''}</dt><dd><a href="tel:${p.phone}">${fmtPhone(p.phone)}</a></dd>`).join('')}
         ${c.company ? `<dt>Company</dt><dd>${esc(c.company)}</dd>` : ''}${c.email ? `<dt>Email</dt><dd>${esc(c.email)}</dd>` : ''}${c.address ? `<dt>Address</dt><dd>${esc(c.address)}</dd>` : ''}</dl>
-        <p style="margin:8px 0 0">Monthly statement: ${stmtPills(c)}</p>
+        <p style="margin:8px 0 0">Receipts and invoices: ${rcptPills(c)}</p>
+        <p style="margin:6px 0 0">Monthly statement: ${stmtPills(c)}</p>
         ${c.notes ? `<div class="note">${esc(c.notes)}</div>` : ''}
       </div>
       <div class="panel" style="margin-top:16px"><h3>Ag/Timber exemption</h3>
@@ -525,7 +529,8 @@ function pageCustomerEdit(id) {
   if (id && !c) return GET('/customers/' + id).then(x => { app.cache.cust = x; pageCustomerEdit(id); });
   if (!isCounter()) { location.hash = id ? '#/customer/' + id : '#/customers'; return; }
   const sd = app.settings.statement_defaults || { print: true };
-  const v = c || { phones: [], contact_pref: 'text', stmt_print: !!sd.print, stmt_text: !!sd.text, stmt_email: !!sd.email };
+  const rd = app.settings.receipt_defaults || { print: true };
+  const v = c || { phones: [], contact_pref: 'text', stmt_print: !!sd.print, stmt_text: !!sd.text, stmt_email: !!sd.email, rcpt_print: !!rd.print, rcpt_text: !!rd.text, rcpt_email: !!rd.email };
   const ph = [0, 1, 2].map(i => v.phones[i] || { phone: '', label: ['Cell', 'Work', 'Home'][i] });
   frame('#/customers', `<div class="bar"><h2>${c ? 'Edit ' + esc(c.name) : 'New customer'}</h2></div>
     <form class="form" data-form="cust" data-id="${c ? c.id : ''}">
@@ -537,6 +542,10 @@ function pageCustomerEdit(id) {
       <fieldset><legend>How do they want to hear from us?</legend>
         <div class="status-btns">${Object.entries(CONTACT).map(([k, m]) => `<label class="chk ${m[1]}" style="background:var(--ct);border-radius:10px;padding:6px 12px;color:var(--ink)"><input type="radio" name="contact_pref" value="${k}" ${v.contact_pref === k ? 'checked' : ''}> ${m[0]}</label>`).join('')}</div>
         <div class="row" style="margin-top:12px"><label>Email<input name="email" type="email" value="${esc(v.email)}" autocapitalize="off"></label><label>Address<input name="address" value="${esc(v.address)}"></label></div>
+      </fieldset>
+      <fieldset><legend>Receipts and invoices</legend>
+        <p class="hint" style="margin-top:0">Tick how they get receipts (paid sales) and invoices (charged to their account). More than one is fine.</p>
+        ${checkRow(RCPT, 'rcpt_', { print: v.rcpt_print, text: v.rcpt_text, email: v.rcpt_email })}
       </fieldset>
       <fieldset><legend>Monthly statement (charge accounts)</legend>
         <p class="hint" style="margin-top:0">Tick how their statement goes out on the 1st. More than one is fine.</p>
@@ -671,6 +680,8 @@ async function pageSettings(tab) {
         <div class="row"><label>Sales tax rate (%)<input name="taxrate" inputmode="decimal" value="${S.sales_tax_rate ?? 8.25}"></label>
           <label>Cash kept in the drawer ($)<input name="float" inputmode="decimal" value="${S.drawer_float ?? 200}"></label>
           <label>Card machine company<input name="cardco" value="${esc(S.card_processor ?? 'Gravity')}"></label></div>
+        <label>New customers get receipts and invoices by</label>
+        <div style="margin:6px 0 10px">${checkRow(RCPT, 'rd_', S.receipt_defaults || { print: true })}</div>
         <label>New customers' statements go out by</label>
         <div class="status-btns" style="margin:6px 0 10px">${Object.entries(STMT).map(([k, m]) => `<label class="chk ${m[1]} radiobtn"><input type="checkbox" name="sd_${k}" ${(S.statement_defaults || { print: true })[k] ? 'checked' : ''}> ${m[0]}</label>`).join('')}</div>
         <label>Lenders (one per line)<textarea name="lenders">${esc((S.lenders || []).join('\n'))}</textarea></label>
@@ -923,7 +934,7 @@ const FORM = {
   cust: async (f, form) => {
     const id = form.dataset.id;
     const phones = [0, 1, 2].map(i => ({ phone: f['phone' + i], label: f['label' + i] })).filter(p => p.phone.trim());
-    const body = { name: f.name, company: f.company, email: f.email, address: f.address, notes: f.notes, contact_pref: f.contact_pref, ag_number: f.ag_number, ag_expires: f.ag_expires, phones, stmt_print: !!f.stmt_print, stmt_text: !!f.stmt_text, stmt_email: !!f.stmt_email };
+    const body = { name: f.name, company: f.company, email: f.email, address: f.address, notes: f.notes, contact_pref: f.contact_pref, ag_number: f.ag_number, ag_expires: f.ag_expires, phones, stmt_print: !!f.stmt_print, stmt_text: !!f.stmt_text, stmt_email: !!f.stmt_email, rcpt_print: !!f.rcpt_print, rcpt_text: !!f.rcpt_text, rcpt_email: !!f.rcpt_email };
     try {
       const c = id ? await PATCH('/customers/' + id, body) : await POST('/customers', body);
       toast('Customer saved'); location.hash = '#/customer/' + c.id;
@@ -960,7 +971,7 @@ const FORM = {
       app.settings = await PUT('/settings', {
         tags: { min: Number(f.tmin), max: Number(f.tmax) }, report_emails: f.emails.split(/[\s,;]+/).filter(Boolean),
         idle_lock_minutes: Number(f.idle), warranty_labor_rate: Number(f.rate),
-        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), card_processor: f.cardco, statement_defaults: { print: !!f.sd_print, text: !!f.sd_text, email: !!f.sd_email }, lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
+        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), card_processor: f.cardco, statement_defaults: { print: !!f.sd_print, text: !!f.sd_text, email: !!f.sd_email }, receipt_defaults: { print: !!f.rd_print, text: !!f.rd_text, email: !!f.rd_email }, lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
       });
       startIdle(); toast('Settings saved');
     } catch (e) { $('#err').textContent = e.message; }
