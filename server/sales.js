@@ -596,5 +596,100 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     res.json(dep);
   }));
 
+  // ---------- Monthly statements for charge accounts ----------
+
+  const monthRange = async m => {
+    let ym = /^\d{4}-\d{2}$/.test(m || '') ? m : null;
+    if (!ym) { // default: last month
+      const t = await bizToday();
+      const d = new Date(t.slice(0, 7) + '-15T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() - 1);
+      ym = d.toISOString().slice(0, 7);
+    }
+    const start = ym + '-01';
+    const e = new Date(start + 'T12:00:00Z'); e.setUTCMonth(e.getUTCMonth() + 1); e.setUTCDate(0);
+    return { month: ym, start, end: e.toISOString().slice(0, 10) };
+  };
+
+  async function statementData(range, customerId) {
+    const rows = await db.all(
+      `SELECT p.id, p.amount, p.received_on, p.settled_method, p.ref, s.id AS sale_id, s.number AS sale_number, s.customer_id,
+         ${LOCAL_DATE('p.created_at')} AS charge_date
+       FROM payments p JOIN sales s ON s.id = p.sale_id
+       WHERE p.method = 'account' AND s.status <> 'void' ${customerId ? 'AND s.customer_id = $1' : ''}
+       ORDER BY p.created_at`, customerId ? [customerId] : []);
+    const { start, end } = range;
+    const days = d => Math.round((Date.parse(end) - Date.parse(d)) / 864e5);
+    const by = {};
+    for (const x of rows) (by[x.customer_id] = by[x.customer_id] || []).push(x);
+    const out = [];
+    for (const [cid, list] of Object.entries(by)) {
+      const openAt = (d, strict) => list.filter(x => x.charge_date <= d && (!x.received_on || (strict ? x.received_on > d : x.received_on >= d)));
+      const opening = cents(list.filter(x => x.charge_date < start && (!x.received_on || x.received_on >= start)).reduce((t, x) => t + x.amount, 0));
+      const unpaid = openAt(end, true);
+      const closing = cents(unpaid.reduce((t, x) => t + x.amount, 0));
+      const activity = [
+        ...list.filter(x => x.charge_date >= start && x.charge_date <= end).map(x => ({ kind: 'charge', date: x.charge_date, amount: x.amount, sale_number: x.sale_number })),
+        ...list.filter(x => x.received_on && x.received_on >= start && x.received_on <= end)
+          .map(x => ({ kind: 'payment', date: x.received_on, amount: x.amount, sale_number: x.sale_number, how: METHOD_NAMES[x.settled_method] || x.settled_method, ref: x.ref }))
+      ].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.kind === 'charge' ? -1 : 1));
+      if (!closing && !activity.length && !opening) continue;
+      const aging = { current: 0, d30: 0, d60: 0, d90: 0 };
+      for (const u of unpaid) {
+        const n = days(u.charge_date);
+        aging[n <= 30 ? 'current' : n <= 60 ? 'd30' : n <= 90 ? 'd60' : 'd90'] += u.amount;
+      }
+      for (const k of Object.keys(aging)) aging[k] = cents(aging[k]);
+      out.push({ customer_id: Number(cid), opening, closing, activity, aging,
+        unpaid: unpaid.map(u => ({ sale_id: u.sale_id, sale_number: u.sale_number, date: u.charge_date, amount: u.amount })) });
+    }
+    if (!out.length) return out;
+    const custs = await db.all(`SELECT c.id, c.name, c.company, c.email, c.address, c.contact_pref,
+        (SELECT phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY position LIMIT 1) AS phone
+      FROM customers c WHERE c.id = ANY($1)`, [out.map(x => x.customer_id)]);
+    for (const x of out) { x.customer = custs.find(c => c.id === x.customer_id) || { name: 'Unknown' }; Object.assign(x, range); }
+    return out.sort((a, b) => a.customer.name.localeCompare(b.customer.name));
+  }
+
+  async function withInvoices(st) {
+    const invoices = [];
+    for (const u of st.unpaid) {
+      const sale = await loadSale(u.sale_id);
+      const signature = sale.signed ? (await db.one('SELECT signature FROM sales WHERE id=$1', [u.sale_id])).signature : null;
+      invoices.push({ sale, signature });
+    }
+    return { st, invoices };
+  }
+  const sendPdf = (res, buf, name) => {
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${name}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(buf);
+  };
+
+  r.get('/statements', counter, wrap(async (req, res) => {
+    const range = await monthRange(req.query.month);
+    const list = await statementData(range);
+    res.json({ ...range, statements: list.map(x => ({ ...x, activity: undefined })) });
+  }));
+
+  // Everyone who owes, in one PDF, for printing and mailing
+  r.get('/statements/all.pdf', counter, wrap(async (req, res) => {
+    const range = await monthRange(req.query.month);
+    const list = (await statementData(range)).filter(x => x.closing > 0);
+    if (!list.length) throw new Bad('Nobody owes on account for that month.', 404);
+    const full = [];
+    for (const st of list) full.push(await withInvoices(st));
+    sendPdf(res, await pdf.statements(full, await setting('shop', {})), `Brenham-Repair-statements-${range.month}.pdf`);
+  }));
+
+  r.get('/statements/:cid/statement.pdf', counter, wrap(async (req, res) => {
+    const range = await monthRange(req.query.month);
+    const [st] = await statementData(range, Number(req.params.cid));
+    if (!st) throw new Bad('No account activity for this customer that month.', 404);
+    const { invoices } = await withInvoices(st);
+    const nm = st.customer.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    sendPdf(res, await pdf.statement(st, await setting('shop', {}), invoices), `Statement-${nm}-${range.month}.pdf`);
+  }));
+
   return r;
 };

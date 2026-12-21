@@ -206,6 +206,7 @@ async function route(keep) {
     if (page === 'sale') return await pageSale(Number(id));
     if (page === 'day') return await pageDay(id);
     if (page === 'owed') return await pageOwed();
+    if (page === 'statements') return await pageStatements(id);
     if (page === 'deposits') return await pageDeposits();
     if (page === 'inventory') return await pageInventory(id);
     location.hash = '#/';

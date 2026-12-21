@@ -15,7 +15,7 @@ const saleNo = s => 'S-' + s.number;
 const cardCo = () => esc(app.settings.card_processor || 'card');
 
 function salesNav(active) {
-  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory']];
+  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory']];
   return `<div class="bar"><h2>Sales</h2><button class="pri" data-act="newsale" style="min-height:52px;font-size:18px">+ New sale</button></div>
     <nav class="subnav" aria-label="Sales">${tabs.map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
 }
@@ -334,6 +334,38 @@ function owedForm(p) {
     <p class="err" id="err"></p><div class="acts" style="justify-content:flex-start"><button class="pri">Save</button><button type="button" data-act="owedcancel">Cancel</button></div></form>`;
 }
 
+// ---------- Monthly statements ----------
+
+async function pageStatements(month) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/sales');
+  const d = await GET('/statements' + (month ? '?month=' + month : ''));
+  app.cache.stmts = d;
+  const owing = d.statements.filter(x => x.closing > 0);
+  const label = new Date(d.start + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  frame('#/sales', `${salesNav('#/statements')}
+    <div class="bar"><h2 style="font-size:21px">Statements for ${esc(label)}</h2>
+      <label style="display:flex;gap:8px;align-items:center">Month <input type="month" value="${d.month}" data-act-change="stmtmonth" style="width:auto"></label></div>
+    <div class="warn c-b">On the 1st, send each customer their statement. Each PDF is the statement first, then a copy of every unpaid invoice (with the signature).
+      Tap <b>Email or text</b> for one customer, or <b>Print all</b> to mail them.</div>
+    ${owing.length ? `<div class="acts" style="justify-content:flex-start"><button class="pri" data-act="stmtall">Print all ${owing.length} statement${owing.length === 1 ? '' : 's'} (${money(owing.reduce((t, x) => t + x.closing, 0))})</button></div>` : ''}
+    <div class="list" style="margin-top:12px">${d.statements.map(x => `<a href="#/customer/${x.customer_id}" class="${x.closing <= 0 ? 'c-g' : x.aging.d60 || x.aging.d90 ? 'c-r' : x.aging.d30 ? 'c-y' : 'c-o'}">
+      <b>${esc(x.customer.name)}${x.customer.company ? ' · ' + esc(x.customer.company) : ''}</b>
+      <span>${x.closing > 0 ? `owes <b>${money(x.closing)}</b> · ${x.unpaid.length} unpaid invoice${x.unpaid.length === 1 ? '' : 's'}` : 'paid up'}${x.aging.d30 + x.aging.d60 + x.aging.d90 > 0 ? ` · ${money(x.aging.d30 + x.aging.d60 + x.aging.d90)} over 30 days` : ''} · ${x.customer.email ? esc(x.customer.email) : 'no email'}</span>
+      ${pill(CONTACT[x.customer.contact_pref])}
+      <span class="btnlink" data-act="stmtone" data-id="${x.customer_id}">Email or text</span><span class="btnlink" data-act="stmtview" data-id="${x.customer_id}">Print</span></a>`).join('') || '<p class="empty">No charge-account activity that month.</p>'}</div>
+    <p class="hint">Gold: part of the balance is over 30 days. Red: over 60 days. Green: paid up this month (no statement needed).</p>`);
+}
+
+const printPdf = async url => {
+  toast('Making the PDF…');
+  try {
+    const res = await fetch(url, { credentials: 'same-origin' });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Could not make the PDF.');
+    window.open(URL.createObjectURL(await res.blob()), '_blank');
+  } catch (e) { oops(e); }
+};
+
 // ---------- Inventory ----------
 
 async function pageInventory(filter) {
@@ -444,6 +476,13 @@ Object.assign(ACT, {
     if (s) toast('Signature saved');
   },
   printday: () => printDoc(dayPrint(app.cache.day)),
+  stmtone: d => {
+    const st = app.cache.stmts, x = st.statements.find(y => y.customer_id === Number(d.id));
+    const nm = x.customer.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    sendPdf(`/api/statements/${x.customer_id}/statement.pdf?month=${st.month}`, `Statement-${nm}-${st.month}.pdf`, { name: x.customer.name, phone: x.customer.phone, email: x.customer.email, pref: x.customer.contact_pref });
+  },
+  stmtview: d => printPdf(`/api/statements/${d.id}/statement.pdf?month=${app.cache.stmts.month}`),
+  stmtall: () => printPdf(`/api/statements/all.pdf?month=${app.cache.stmts.month}`),
   recount: () => { $('#recount').innerHTML = closeForm(app.cache.day, app.cache.day.money.cash + app.cache.day.money.paid_off_cash, app.cache.day.money.check + app.cache.day.money.paid_off_check); },
   owedpay: d => {
     const p = app.cache.owed.find(x => x.id === Number(d.id));
@@ -555,4 +594,5 @@ document.addEventListener('change', e => {
   if (t === 'lineprice') saveSale(() => PATCH('/sale-lines/' + id, { price: e.target.value }));
   if (t === 'lineserial') saveSale(() => PATCH('/sale-lines/' + id, { serial: e.target.value }));
   if (t === 'daypick' && e.target.value) location.hash = '#/day/' + e.target.value;
+  if (t === 'stmtmonth' && e.target.value) location.hash = '#/statements/' + e.target.value;
 });

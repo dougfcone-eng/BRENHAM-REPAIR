@@ -49,8 +49,14 @@ function row(doc, left, right, opt = {}) {
 }
 
 function receipt(s, shop, signature) {
-  return make(`Receipt S-${s.number}`, doc => {
-    header(doc, shop, `${s.status === 'void' ? 'VOID · ' : ''}Receipt S-${s.number}`, fmtWhen(s.paid_at || s.created_at));
+  return make(`Receipt S-${s.number}`, doc => drawReceipt(doc, s, shop, signature));
+}
+
+// A sale charged to an account prints as an invoice
+function drawReceipt(doc, s, shop, signature) {
+    const charged = s.payments.some(p => p.method === 'account');
+    const label = charged ? 'Invoice' : 'Receipt';
+    header(doc, shop, `${s.status === 'void' ? 'VOID · ' : ''}${label} S-${s.number}`, fmtWhen(s.paid_at || s.created_at));
     if (s.customer_id) {
       doc.font('Helvetica-Bold').fontSize(12).text(s.customer_name || '');
       doc.font('Helvetica').fontSize(11);
@@ -77,13 +83,63 @@ function receipt(s, shop, signature) {
       doc.moveDown(1);
       if (doc.y > 600) doc.addPage();
       doc.font('Helvetica').fontSize(10).text('Signed:');
-      doc.image(signature, 54, doc.y + 2, { width: 320 });
+      doc.image(signature, 54, doc.y + 2, { fit: [320, 100] });
       doc.y += 108;
       doc.text(`${s.signed_name} · ${fmtWhen(s.signed_at)}`);
       if (s.payments.some(p => p.method === 'account')) doc.text('I agree to pay the amount charged to my account.');
     }
     doc.moveDown(1.5).font('Helvetica').fontSize(11).text('Thank you for your business!', { align: 'center', width: 504 });
+}
+
+// Monthly statement: balance forward, charges and payments for the month,
+// what is owed now with its age, then a copy of every unpaid invoice.
+function statement(st, shop, invoices) {
+  return make(`Statement ${st.customer.name} ${st.month}`, doc => drawStatement(doc, st, shop, invoices));
+}
+function statements(list, shop) {
+  return make('Statements', doc => list.forEach((x, i) => { if (i) doc.addPage(); drawStatement(doc, x.st, shop, x.invoices); }));
+}
+function drawStatement(doc, st, shop, invoices) {
+  const c = st.customer;
+  header(doc, shop, 'Statement', `${fmtDate(st.start)} to ${fmtDate(st.end)}`);
+  const y0 = doc.y;
+  doc.font('Helvetica-Bold').fontSize(12).text(c.name, 54, y0);
+  doc.font('Helvetica').fontSize(11);
+  if (c.company) doc.text(c.company);
+  if (c.address) doc.text(c.address, { width: 260 });
+  if (c.phone) doc.text(fmtPhone(c.phone));
+  const yL = doc.y;
+  doc.roundedRect(370, y0 - 4, 188, 58, 6).fillAndStroke('#f1f1f1', '#999').fillColor('#000');
+  doc.font('Helvetica').fontSize(10).text('Amount due', 380, y0 + 2, { width: 168 });
+  doc.font('Helvetica-Bold').fontSize(20).text(money(st.closing), 380, y0 + 16, { width: 168 });
+  doc.y = Math.max(yL, y0 + 62) + 10; doc.x = 54;
+  row(doc, 'Date', 'Amount', { bold: true });
+  row(doc, `Balance on ${fmtDate(st.start)}`, money(st.opening));
+  for (const e of st.activity) {
+    row(doc, `${fmtDate(e.date)}   ${e.kind === 'charge' ? `Invoice S-${e.sale_number}` : `Payment, thank you (${e.how}${e.ref ? ' ' + e.ref : ''}) on S-${e.sale_number}`}`,
+      (e.kind === 'charge' ? '' : '−') + money(e.amount));
+  }
+  if (!st.activity.length) row(doc, 'No charges or payments this month', '');
+  row(doc, `Balance on ${fmtDate(st.end)}`, money(st.closing), { bold: true, size: 13, line: true });
+  doc.moveDown(0.8);
+  const a = st.aging;
+  doc.font('Helvetica-Bold').fontSize(11).text('How old the balance is', 54);
+  doc.moveDown(0.2);
+  const cols = [['Current', a.current], ['31–60 days', a.d30], ['61–90 days', a.d60], ['Over 90 days', a.d90]];
+  const yA = doc.y;
+  cols.forEach(([k, v], i) => {
+    doc.font('Helvetica').fontSize(10).text(k, 54 + i * 126, yA, { width: 120 });
+    doc.font('Helvetica-Bold').fontSize(12).text(money(v), 54 + i * 126, yA + 14, { width: 120 });
   });
+  doc.y = yA + 40; doc.x = 54;
+  if (st.unpaid.length) {
+    doc.moveDown(0.6).font('Helvetica-Bold').fontSize(11).text('Unpaid invoices (copies attached)');
+    for (const u of st.unpaid) row(doc, `${fmtDate(u.date)}   Invoice S-${u.sale_number}`, money(u.amount));
+  }
+  doc.moveDown(1).font('Helvetica').fontSize(10).fillColor('#333')
+    .text(`Please pay by mail or at the counter. Questions? Call ${shop.phone || 'us'}. Please write the invoice numbers on your check.`, 54, doc.y, { width: 504 })
+    .fillColor('#000');
+  for (const inv of invoices) { doc.addPage(); drawReceipt(doc, inv.sale, shop, inv.signature); }
 }
 
 function ticket(w, shop) {
@@ -109,4 +165,4 @@ function ticket(w, shop) {
   });
 }
 
-module.exports = { receipt, ticket };
+module.exports = { receipt, ticket, statement, statements };
