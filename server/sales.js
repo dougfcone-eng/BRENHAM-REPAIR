@@ -643,7 +643,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
         unpaid: unpaid.map(u => ({ sale_id: u.sale_id, sale_number: u.sale_number, date: u.charge_date, amount: u.amount })) });
     }
     if (!out.length) return out;
-    const custs = await db.all(`SELECT c.id, c.name, c.company, c.email, c.address, c.contact_pref,
+    const custs = await db.all(`SELECT c.id, c.name, c.company, c.email, c.address, c.contact_pref, c.stmt_print, c.stmt_text, c.stmt_email,
         (SELECT phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY position LIMIT 1) AS phone
       FROM customers c WHERE c.id = ANY($1)`, [out.map(x => x.customer_id)]);
     for (const x of out) { x.customer = custs.find(c => c.id === x.customer_id) || { name: 'Unknown' }; Object.assign(x, range); }
@@ -675,8 +675,8 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
   // Everyone who owes, in one PDF, for printing and mailing
   r.get('/statements/all.pdf', counter, wrap(async (req, res) => {
     const range = await monthRange(req.query.month);
-    const list = (await statementData(range)).filter(x => x.closing > 0);
-    if (!list.length) throw new Bad('Nobody owes on account for that month.', 404);
+    const list = (await statementData(range)).filter(x => x.closing > 0 && (x.customer.stmt_print || (!x.customer.stmt_text && !x.customer.stmt_email)));
+    if (!list.length) throw new Bad('Nobody marked Print statement owes on account for that month.', 404);
     const full = [];
     for (const st of list) full.push(await withInvoices(st));
     sendPdf(res, await pdf.statements(full, await setting('shop', {})), `Brenham-Repair-statements-${range.month}.pdf`);

@@ -342,17 +342,20 @@ async function pageStatements(month) {
   const d = await GET('/statements' + (month ? '?month=' + month : ''));
   app.cache.stmts = d;
   const owing = d.statements.filter(x => x.closing > 0);
+  const printing = owing.filter(x => x.customer.stmt_print || (!x.customer.stmt_text && !x.customer.stmt_email));
+  const sendCount = owing.filter(x => x.customer.stmt_text || x.customer.stmt_email).length;
   const label = new Date(d.start + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   frame('#/sales', `${salesNav('#/statements')}
     <div class="bar"><h2 style="font-size:21px">Statements for ${esc(label)}</h2>
       <label style="display:flex;gap:8px;align-items:center">Month <input type="month" value="${d.month}" data-act-change="stmtmonth" style="width:auto"></label></div>
     <div class="warn c-b">On the 1st, send each customer their statement. Each PDF is the statement first, then a copy of every unpaid invoice (with the signature).
       Tap <b>Email or text</b> for one customer, or <b>Print all</b> to mail them.</div>
-    ${owing.length ? `<div class="acts" style="justify-content:flex-start"><button class="pri" data-act="stmtall">Print all ${owing.length} statement${owing.length === 1 ? '' : 's'} (${money(owing.reduce((t, x) => t + x.closing, 0))})</button></div>` : ''}
+    ${owing.length ? `<div class="acts" style="justify-content:flex-start">${printing.length ? `<button class="pri" data-act="stmtall">Print all ${printing.length} marked Print statement</button>` : ''}
+      <span class="hint">${owing.length} owe ${money(owing.reduce((t, x) => t + x.closing, 0))} in all${sendCount ? ` · ${sendCount} to text or email: tap <b>Email or text</b> on each` : ''}</span></div>` : ''}
     <div class="list" style="margin-top:12px">${d.statements.map(x => `<a href="#/customer/${x.customer_id}" class="${x.closing <= 0 ? 'c-g' : x.aging.d60 || x.aging.d90 ? 'c-r' : x.aging.d30 ? 'c-y' : 'c-o'}">
       <b>${esc(x.customer.name)}${x.customer.company ? ' · ' + esc(x.customer.company) : ''}</b>
       <span>${x.closing > 0 ? `owes <b>${money(x.closing)}</b> · ${x.unpaid.length} unpaid invoice${x.unpaid.length === 1 ? '' : 's'}` : 'paid up'}${x.aging.d30 + x.aging.d60 + x.aging.d90 > 0 ? ` · ${money(x.aging.d30 + x.aging.d60 + x.aging.d90)} over 30 days` : ''} · ${x.customer.email ? esc(x.customer.email) : 'no email'}</span>
-      ${pill(CONTACT[x.customer.contact_pref])}
+      ${stmtPills(x.customer)}
       <span class="btnlink" data-act="stmtone" data-id="${x.customer_id}">Email or text</span><span class="btnlink" data-act="stmtview" data-id="${x.customer_id}">Print</span></a>`).join('') || '<p class="empty">No charge-account activity that month.</p>'}</div>
     <p class="hint">Gold: part of the balance is over 30 days. Red: over 60 days. Green: paid up this month (no statement needed).</p>`);
 }

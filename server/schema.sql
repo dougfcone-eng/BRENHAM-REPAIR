@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS customers (
   created_at   timestamptz NOT NULL DEFAULT now(),
   updated_at   timestamptz NOT NULL DEFAULT now()
 );
+-- How the monthly statement goes out (more than one is fine)
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS stmt_print boolean NOT NULL DEFAULT true;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS stmt_text  boolean NOT NULL DEFAULT false;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS stmt_email boolean NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX IF NOT EXISTS customers_flyntlok ON customers(flyntlok_id) WHERE flyntlok_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS customers_name ON customers(lower(name));
 

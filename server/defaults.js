@@ -22,6 +22,8 @@ module.exports = {
     drawer_float: 200,
     // Who runs the shop's credit cards (shown on the payment screen)
     card_processor: 'Gravity',
+    // Boxes ticked for a new customer's monthly statement
+    statement_defaults: { print: true, text: false, email: false },
     lenders: ['Sheffield Financial']
   }
 };
