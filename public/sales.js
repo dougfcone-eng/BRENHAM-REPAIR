@@ -31,10 +31,10 @@ const saleNo = s => (DOCK[s.kind || 'sale'][1]) + '-' + s.number;
 const cardCo = () => esc(app.settings.card_processor || 'card');
 
 function salesNav(active) {
-  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/sales/quotes', 'Estimates & orders'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory'], ['#/used', 'Used equipment']];
+  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/sales/quotes', 'Estimates & orders'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory'], ['#/used', 'Used equipment'], ['#/reports', 'Reports', 1]];
   return `<div class="bar"><h2>Sales</h2><button class="pri" data-act="newsale" style="min-height:52px;font-size:18px">+ New sale</button>
       <button data-act="newsale" data-kind="estimate" class="c-y" style="min-height:52px">+ New estimate</button><button data-act="newsale" data-kind="order" class="c-b" style="min-height:52px">+ New sales order</button></div>
-    <nav class="subnav" aria-label="Sales">${tabs.map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
+    <nav class="subnav" aria-label="Sales">${tabs.filter(x => !x[2] || isMgr()).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
 }
 
 const saleRow = s => `<a class="${docStatus(s)[1]}" href="#/sale/${s.id}"><b>${s.kind && s.kind !== 'sale' ? DOCK[s.kind][0] + ' ' : ''}${saleNo(s)} · ${esc(s.customer_name || 'Walk-in')}${s.wo_tag != null ? ` · repair tag ${s.wo_tag}` : ''}</b>
@@ -893,3 +893,100 @@ FORM.usedsave = async (f, form) => {
 FORM.usedcost = async f => { try { await POST(`/used/${app.cache.used.id}/costs`, f); toast('Added'); refresh(); } catch (e) { oops(e); } };
 ACT.usedcostdel = async d => { if (!confirm('Remove this cost?')) return; try { await api('DELETE', '/used-costs/' + d.id); refresh(); } catch (e) { oops(e); } };
 ACT.usedsell = async () => { try { const s = await POST(`/used/${app.cache.used.id}/sell`, {}); location.hash = '#/sale/' + s.id; } catch (e) { oops(e); } };
+
+// ---------- Reports: Unit sales analysis (manager and owner) ----------
+const ymd = d => d.toLocaleDateString('en-CA');
+function rptRange(k) {
+  const n = new Date(), y = n.getFullYear(), m = n.getMonth();
+  if (k === 'month') return [new Date(y, m, 1), new Date(y, m + 1, 0)];
+  if (k === 'lastmonth') return [new Date(y, m - 1, 1), new Date(y, m, 0)];
+  if (k === 'year') return [new Date(y, 0, 1), new Date(y, 11, 31)];
+  if (k === 'lastyear') return [new Date(y - 1, 0, 1), new Date(y - 1, 11, 31)];
+  return [new Date(y, m, 1), n];
+}
+async function pageReports() {
+  if (!isMgr()) { location.hash = '#/sales'; return; }
+  const st = app.cache.rpt = app.cache.rpt || { from: ymd(rptRange('year')[0]), to: ymd(new Date()), by: 'sold', cond: { new: true, used: true }, brands: {}, off: {} };
+  loading('#/sales');
+  let rows = [];
+  try { rows = await GET(`/reports/unit-sales?from=${st.from}&to=${st.to}&by=${st.by}`); } catch (e) { oops(e); }
+  st.rows = rows;
+  const brands = [...new Set(rows.map(r => r.brand || 'No brand'))];
+  for (const b of brands) if (st.brands[b] === undefined) st.brands[b] = true;
+  frame('#/sales', `${salesNav('#/reports')}
+    <div class="rpt-controls noprint panel">
+      <h3 style="margin-top:0">Unit sales analysis</h3>
+      <div class="row"><label>From<input type="date" id="rfrom" value="${st.from}"></label><label>To<input type="date" id="rto" value="${st.to}"></label>
+        <label>Dates are<select id="rby"><option value="sold" ${st.by === 'sold' ? 'selected' : ''}>Date sold</option><option value="received" ${st.by === 'received' ? 'selected' : ''}>Date received</option></select></label></div>
+      <div class="acts" style="justify-content:flex-start">${[['month', 'This month'], ['lastmonth', 'Last month'], ['year', 'This year'], ['lastyear', 'Last year']].map(([k, t]) => `<button class="sm" data-act="rptpreset" data-k="${k}">${t}</button>`).join('')}<button class="pri" data-act="rptrun">Show</button></div>
+      <p style="margin:12px 0 4px"><b>Which equipment:</b></p>
+      <div class="rpt-checks">
+        <label class="chk"><input type="checkbox" data-act="rptcond" data-k="new" ${st.cond.new ? 'checked' : ''}> New</label>
+        <label class="chk"><input type="checkbox" data-act="rptcond" data-k="used" ${st.cond.used ? 'checked' : ''}> Used</label>
+        <span class="sep"></span>
+        ${brands.map(b => `<label class="chk"><input type="checkbox" data-act="rptbrand" data-b="${esc(b)}" ${st.brands[b] ? 'checked' : ''}> ${esc(b)}</label>`).join('') || '<span class="mut">No machines sold in these dates.</span>'}
+      </div>
+      <p class="hint">Uncheck a machine in the list to leave it out of the totals, the printout and the download.</p>
+      <div class="acts" style="justify-content:flex-start"><button data-act="rptall">Check all machines</button><button data-act="rptnone">Uncheck all</button>
+        <button class="pri" data-act="rptprint">Print or save as PDF</button><button data-act="rptcsv">Download for Excel</button></div>
+    </div>
+    <div id="rptbody"></div>`);
+  rptDraw();
+}
+function rptVisible() {
+  const st = app.cache.rpt;
+  return st.rows.filter(r => st.cond[r.condition === 'used' ? 'used' : 'new'] && st.brands[r.brand || 'No brand']);
+}
+const gpr = (net, cost) => (net == null || cost == null ? null : Number(net) === 0 ? (Number(cost) ? -100 : 0) : (Number(net) - Number(cost)) / Number(net) * 100);
+const pct = v => (v == null ? '–' : v.toFixed(2) + '%');
+function rptDraw() {
+  const st = app.cache.rpt, list = rptVisible();
+  const on = r => !st.off[r.id];
+  const priced = r => r.cost != null && r.sold_price != null;
+  const sum = (l, k) => l.filter(r => on(r) && priced(r)).reduce((t, r) => t + Number(r[k]), 0);
+  const totRow = (label, l, cls) => { const n = l.filter(on), any = n.some(priced), net = sum(l, 'sold_price'), cost = sum(l, 'cost');
+    return `<tr class="${cls}"><td class="noprint"></td><td colspan="8" class="n"><b>${esc(label)}</b> (${n.length} unit${n.length === 1 ? '' : 's'}) Total</td><td class="n"><b>${any ? money(net) : '–'}</b></td><td class="n"><b>${any ? money(cost) : '–'}</b></td><td class="n"><b>${any ? pct(gpr(net, cost)) : '–'}</b></td></tr>`; };
+  const byBrand = {};
+  for (const r of list) (byBrand[r.brand || 'No brand'] = byBrand[r.brand || 'No brand'] || []).push(r);
+  const missing = list.filter(r => on(r) && (r.cost == null || r.sold_price == null)).length;
+  $('#rptbody').innerHTML = `<div class="rpt">
+    <div class="rpt-head"><div><b>${esc(app.settings.shop?.name || 'Brenham Repair Center')}</b><br>${esc(app.settings.shop?.address || '')}</div>
+      <div class="rpt-title"><b>Unit Sales Analysis</b><br>${st.by === 'received' ? 'Received' : 'Sold'} between ${fmtDate(st.from)} and ${fmtDate(st.to)}<br>${[st.cond.new && 'New', st.cond.used && 'Used'].filter(Boolean).join(' and ') || 'No'} units</div>
+      <div class="n">Printed ${fmtWhen(new Date().toISOString())}</div></div>
+    ${missing ? `<p class="warn c-o noprint">${missing} checked machine${missing === 1 ? ' is' : 's are'} missing a cost or sale price, so the totals leave them out. Machines from Flyntlok get these when the file has Cost and Net columns.</p>` : ''}
+    ${list.length ? `<div class="scroll"><table class="rpt-table"><thead><tr><th class="noprint"></th><th>Model</th><th>Serial</th><th>Year</th><th>Sold</th><th>Customer</th><th>Counter person</th><th>Invoice</th><th>Received</th><th class="n">Net</th><th class="n">Cost</th><th class="n">GPR</th></tr></thead><tbody>
+      ${Object.entries(byBrand).map(([b, l]) => `<tr class="rpt-brand"><td class="noprint"></td><td colspan="11"><b>${esc(b)}</b></td></tr>
+        ${l.map(r => `<tr class="${on(r) ? '' : 'off'}"><td class="noprint"><input type="checkbox" data-act="rptrow" data-id="${r.id}" ${on(r) ? 'checked' : ''} aria-label="Include"></td>
+          <td>${esc(r.model || r.description)}${r.condition === 'used' ? ' <small class="mut">(used)</small>' : ''}</td><td class="mono">${esc(r.serial)}</td><td>${esc(r.year)}</td><td>${r.purchased_on ? fmtDate(r.purchased_on) : ''}</td>
+          <td>${r.customer_id ? `<a href="#/customer/${r.customer_id}">${esc(r.customer_name || '')}</a>` : ''}</td><td>${esc(r.counter_person)}</td>
+          <td>${r.sale_id ? `<a href="#/sale/${r.sale_id}">${esc(r.invoice_no)}</a>` : esc(r.invoice_no)}</td><td>${r.received_on ? fmtDate(r.received_on) : ''}</td>
+          <td class="n">${r.sold_price != null ? money(r.sold_price) : '–'}</td><td class="n">${r.cost != null ? money(r.cost) : '–'}</td><td class="n">${pct(gpr(r.sold_price, r.cost))}</td></tr>`).join('')}
+        ${totRow(b, l, 'rpt-sub')}`).join('')}
+      ${totRow('Report', list, 'rpt-grand')}</tbody></table></div>` : '<p class="empty">No machines match. Change the dates or the check boxes.</p>'}
+  </div>`;
+}
+ACT.rptpreset = d => { const [a, b] = rptRange(d.k); $('#rfrom').value = ymd(a); $('#rto').value = ymd(b); ACT.rptrun(); };
+ACT.rptrun = () => { const st = app.cache.rpt; st.from = $('#rfrom').value; st.to = $('#rto').value; st.by = $('#rby').value; st.off = {}; pageReports(); };
+ACT.rptcond = (d, el) => { app.cache.rpt.cond[d.k] = el.checked; rptDraw(); };
+ACT.rptbrand = (d, el) => { app.cache.rpt.brands[d.b] = el.checked; rptDraw(); };
+ACT.rptrow = (d, el) => { app.cache.rpt.off[d.id] = !el.checked; rptDraw(); };
+ACT.rptall = () => { app.cache.rpt.off = {}; rptDraw(); };
+ACT.rptnone = () => { for (const r of rptVisible()) app.cache.rpt.off[r.id] = true; rptDraw(); };
+ACT.rptprint = () => {
+  const box = $('.rpt'); if (!box) return;
+  const copy = box.cloneNode(true);
+  copy.querySelectorAll('.noprint, tr.off').forEach(e => e.remove());
+  copy.querySelectorAll('a').forEach(a => a.replaceWith(document.createTextNode(a.textContent)));
+  const pa = $('#printarea'); pa.className = 'frpt'; pa.innerHTML = ''; pa.appendChild(copy);
+  setTimeout(() => window.print(), 100);
+};
+ACT.rptcsv = () => {
+  const st = app.cache.rpt, list = rptVisible().filter(r => !st.off[r.id]);
+  const q = v => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const head = ['Brand', 'Classification', 'Model', 'Description', 'Serial', 'Year', 'New or used', 'Date sold', 'Date received', 'Customer', 'Counter person', 'Invoice', 'Net', 'Cost', 'GPR %'];
+  const lines = [head, ...list.map(r => [r.brand, r.classification, r.model, r.description, r.serial, r.year, r.condition, r.purchased_on || '', r.received_on || '', r.customer_name, r.counter_person, r.invoice_no,
+    r.sold_price ?? '', r.cost ?? '', gpr(r.sold_price, r.cost)?.toFixed(2) ?? ''])].map(l => l.map(q).join(','));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv' }));
+  a.download = `unit-sales-${st.from}-to-${st.to}.csv`; document.body.appendChild(a); a.click(); a.remove();
+};

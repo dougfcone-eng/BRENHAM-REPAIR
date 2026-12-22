@@ -212,6 +212,7 @@ async function route(keep) {
   try {
     if (!page) return await pageHome();
     if (page === 'mine') return await pageMine();
+    if (page === 'reports') return await pageReports();
     if (page === 'repairs') return await pageBoard(id, sub);
     if (page === 'repair') return await pageRepair(Number(id));
     if (page === 'checkin') return await pageCheckin(id ? Number(id) : null);
@@ -1044,7 +1045,7 @@ async function pageSettings(tab) {
         <li>Then inventory. Parts already here are updated by part number, not added twice.</li></ol>
       <p class="hint">If a file's columns aren't recognized, send Claude only the top row (the column names), never the customer rows.</p>
       <div class="row"><label>What's in the file?<select id="impkind"><option value="customers">1. Customers</option><option value="units">2. Equipment (units)</option><option value="history">3. Past invoices and repair orders</option><option value="items">4. Inventory (parts and stock)</option></select></label>
-        <label>CSV file<input type="file" id="impfile" accept=".csv,text/csv" data-act-change="impfile"></label></div>
+        <label>File (Excel .xlsx or CSV)<input type="file" id="impfile" accept=".csv,text/csv,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" data-act-change="impfile"></label></div>
       <p class="hint">Running the same file again updates people instead of adding them twice.</p>
       <div id="impout"></div></fieldset></div>`;
   }
@@ -1157,7 +1158,7 @@ async function runImport(commit) {
   if (!csv) return;
   out.innerHTML = `<p class="mut">${commit ? 'Importing…' : 'Reading the file…'}</p>`;
   try {
-    const r = await POST('/import/' + kind, { csv, commit });
+    const r = await POST('/import/' + kind, app.cache.importXlsx ? { xlsx: csv, commit } : { csv, commit });
     const sample = kind === 'customers'
       ? r.sample.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.phones.map(fmtPhone).join(', '))}</td><td>${esc(c.email)}</td><td>${esc(c.ag_number)}${c.ag_expires ? ' · ' + fmtDate(c.ag_expires) : ''}</td></tr>`).join('')
       : kind === 'units' ? r.sample.map(u => `<tr><td>${esc(u.brand)} ${esc(u.model || u.description)}</td><td>${esc(u.serial)}</td><td>${esc(u.customer_ref || fmtPhone(u.phone))}</td><td>${fmtDate(u.purchased_on)}</td></tr>`).join('')
@@ -1433,7 +1434,12 @@ document.addEventListener('change', async e => {
     const file = e.target.files[0];
     if (!file) return;
     if (file.size > 25 * 1024 * 1024) return oops(new Error('That file is over 25 MB.'));
-    app.cache.importCsv = await file.text();
+    app.cache.importXlsx = /\.xlsx$/i.test(file.name);
+    if (app.cache.importXlsx) {
+      const bytes = new Uint8Array(await file.arrayBuffer()); let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      app.cache.importCsv = btoa(bin);
+    } else app.cache.importCsv = await file.text();
     runImport(false);
   }
   if (e.target.id === 'impkind' && app.cache.importCsv) runImport(false);

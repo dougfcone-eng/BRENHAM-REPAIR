@@ -354,6 +354,26 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       FROM sales s WHERE id=$1`, [id])).rows[0];
     if (s.status !== 'open' || cents(s.total - s.paid) > 0) return false;
     await c.query("UPDATE sales SET status='paid', paid_at=now() WHERE id=$1", [id]);
+    // Machines sold to a customer go on their Equipment list (warranty, repairs, Sold machines report)
+    if (s.customer_id) {
+      const eq = (await c.query(`SELECT l.id, l.serial, l.part_no, l.description, round(l.qty * l.price, 2) AS net, i.brand AS item_brand, i.part_no AS item_pn, i.cost AS item_cost,
+          uu.brand AS used_brand, uu.model AS used_model, uu.acquired_on, uu.year AS used_year,
+          uu.acquired_cost + COALESCE((SELECT sum(round(x.qty * x.cost, 2)) FROM used_costs x WHERE x.used_id = uu.id), 0) AS used_in_it,
+          (SELECT name FROM staff WHERE id = $2) AS counter
+        FROM sale_lines l LEFT JOIN items i ON i.id = l.item_id
+        LEFT JOIN used_units uu ON uu.sale_id = l.sale_id AND l.description LIKE '%stock U-' || uu.number || '%'
+        WHERE l.sale_id=$1 AND l.kind='equipment' AND l.serial <> ''`, [id, s.created_by])).rows;
+      for (const l of eq) {
+        if ((await c.query('SELECT 1 FROM units WHERE customer_id=$1 AND lower(serial)=lower($2)', [s.customer_id, l.serial])).rows.length) continue;
+        const used = !!(l.used_brand || l.used_model);
+        await c.query(`INSERT INTO units(customer_id, brand, model, description, serial, purchased_on, received_on, source, sale_line_id,
+            year, condition, cost, sold_price, counter_person, invoice_no)
+          VALUES ($1,$2,$3,$4,$5,CURRENT_DATE,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          [s.customer_id, l.used_brand || l.item_brand || '', l.used_model || l.item_pn || l.part_no || '', l.description.slice(0, 200), l.serial,
+           l.acquired_on || null, used ? 'Used, sale S-' + s.number : 'Sale S-' + s.number, l.id,
+           l.used_year || '', used ? 'used' : 'new', used ? l.used_in_it : l.item_cost, l.net, l.counter || '', 'S-' + s.number]);
+      }
+    }
     // A used machine on this sale is sold, at the price on the sale line
     await c.query(`UPDATE used_units u SET status='sold', sold_on=CURRENT_DATE, updated_at=now(),
         sold_price = COALESCE((SELECT l.price FROM sale_lines l WHERE l.sale_id=$1 AND l.kind='equipment' AND l.description LIKE '%stock U-' || u.number || '%' LIMIT 1), u.asking_price)

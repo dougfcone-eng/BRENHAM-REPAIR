@@ -819,6 +819,14 @@ r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
 
 // ---------- Flyntlok import (owner and manager) ----------
 
+// Excel files on the Flyntlok import page are read as if they were CSV
+r.use('/import', async (req, res, next) => {
+  if (req.method !== 'POST' || !req.body || !req.body.xlsx) return next();
+  try { req.body.csv = await require('./xlsx').xlsxToCsv(Buffer.from(String(req.body.xlsx), 'base64')); next(); }
+  catch { res.status(400).json({ error: 'Could not read that Excel file. Save it as CSV and try again.' }); }
+});
+
+
 r.post('/import/customers', auth.requireRole('manager'), express.json({ limit: '30mb' }), wrap(async (req, res) => {
   const { csv, commit } = req.body || {};
   const parsed = fl.customersFrom(csv);
@@ -871,20 +879,27 @@ r.post('/import/customers', auth.requireRole('manager'), express.json({ limit: '
   res.json(result);
 }));
 
+const unitExtra = u => [u.received_on, u.source, u.year, u.cost, u.sold_price, u.counter_person, u.invoice_no, u.classification, u.condition, u.notes];
 r.post('/import/units', auth.requireRole('manager'), express.json({ limit: '30mb' }), wrap(async (req, res) => {
   const { csv, commit } = req.body || {};
   const parsed = fl.unitsFrom(csv);
   const result = { columns_found: parsed.mapped, headers: parsed.headers, rows: parsed.units.length, problems: parsed.problems.slice(0, 200), added: 0, updated: 0, skipped: 0, sample: parsed.units.slice(0, 5) };
-  if (!parsed.mapped.includes('customer_id') && !parsed.mapped.includes('phone')) {
-    throw new Bad('Could not find a customer number or phone column to match each machine to its owner.');
+  if (!parsed.mapped.includes('customer_id') && !parsed.mapped.includes('phone') && !parsed.mapped.includes('customer_name')) {
+    throw new Bad('Could not find a customer number, phone or customer name column to match each machine to its owner.');
   }
   if (!commit) return res.json(result);
+  const byName = new Map();
+  for (const x of await db.all('SELECT id, lower(name) AS n FROM customers')) byName.set(x.n, byName.has(x.n) ? null : x.id);
   await db.tx(async c => {
     for (const u of parsed.units) {
       let cid = null;
       if (u.customer_ref) cid = (await c.query('SELECT id FROM customers WHERE flyntlok_id=$1', [u.customer_ref])).rows[0]?.id;
       if (!cid && u.phone) cid = (await c.query('SELECT customer_id AS id FROM customer_phones WHERE phone=$1', [u.phone])).rows[0]?.id;
-      if (!cid) { result.skipped++; result.problems.push({ line: u.line, problem: 'No matching customer; import customers first' }); continue; }
+      if (!cid && u.customer_name) {
+        cid = byName.get(u.customer_name.toLowerCase()) || null;
+        if (byName.get(u.customer_name.toLowerCase()) === null) { result.skipped++; result.problems.push({ line: u.line, problem: `Two customers are named ${u.customer_name}; add a customer number or phone to the file` }); continue; }
+      }
+      if (!cid) { result.skipped++; result.problems.push({ line: u.line, problem: `No matching customer${u.customer_name ? ' named ' + u.customer_name : ''}; import customers first` }); continue; }
       let id = null;
       if (u.flyntlok_id) id = (await c.query('SELECT id FROM units WHERE flyntlok_id=$1', [u.flyntlok_id])).rows[0]?.id;
       if (!id && u.serial) id = (await c.query('SELECT id FROM units WHERE customer_id=$1 AND lower(serial)=lower($2)', [cid, u.serial])).rows[0]?.id;
@@ -895,15 +910,20 @@ r.post('/import/units', auth.requireRole('manager'), express.json({ limit: '30mb
         await c.query(
           `UPDATE units SET customer_id=CASE WHEN EXISTS (SELECT 1 FROM unit_transfers t WHERE t.unit_id=$1) THEN customer_id ELSE $2 END, brand=COALESCE(NULLIF($3,''),brand), model=COALESCE(NULLIF($4,''),model),
              description=COALESCE(NULLIF($5,''),description), serial=COALESCE(NULLIF($6,''),serial),
-             purchased_on=COALESCE($7,purchased_on), warranty_until=COALESCE($8,warranty_until), flyntlok_id=COALESCE(flyntlok_id,$9)
+             purchased_on=COALESCE($7,purchased_on), warranty_until=COALESCE($8,warranty_until), flyntlok_id=COALESCE(flyntlok_id,$9),
+             received_on=COALESCE($10,received_on), source=COALESCE(NULLIF($11,''),source), year=COALESCE(NULLIF($12,''),year),
+             cost=COALESCE($13,cost), sold_price=COALESCE($14,sold_price), counter_person=COALESCE(NULLIF($15,''),counter_person),
+             invoice_no=COALESCE(NULLIF($16,''),invoice_no), classification=COALESCE(NULLIF($17,''),classification), condition=$18,
+             notes=CASE WHEN notes = '' THEN $19 ELSE notes END
            WHERE id=$1`,
-          [id, cid, u.brand, u.model, u.description, u.serial, u.purchased_on, u.warranty_until, u.flyntlok_id]);
+          [id, cid, u.brand, u.model, u.description, u.serial, u.purchased_on, u.warranty_until, u.flyntlok_id, ...unitExtra(u)]);
         result.updated++;
       } else {
         await c.query(
-          `INSERT INTO units(customer_id, brand, model, description, serial, purchased_on, warranty_until, flyntlok_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-          [cid, u.brand, u.model, u.description, u.serial, u.purchased_on, u.warranty_until, u.flyntlok_id]);
+          `INSERT INTO units(customer_id, brand, model, description, serial, purchased_on, warranty_until, flyntlok_id,
+             received_on, source, year, cost, sold_price, counter_person, invoice_no, classification, condition, notes)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+          [cid, u.brand, u.model, u.description, u.serial, u.purchased_on, u.warranty_until, u.flyntlok_id, ...unitExtra(u)]);
         result.added++;
       }
     }
@@ -958,6 +978,7 @@ r.use(require('./modelparts')({ Bad, wrap, str, log }));
 r.use(require('./used')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./history')({ Bad, wrap, log }));
 r.use(require('./timers')({ Bad, wrap, str, log }));
+r.use(require('./reports')({ Bad, wrap, dateOrNull }));
 r.use(require('./sales')({ Bad, wrap, str, log, numOrNull, dateOrNull }));
 
 // Errors: friendly message for expected problems, plain "something went wrong" otherwise

@@ -49,14 +49,25 @@ const CUSTOMER_FIELDS = {
 };
 
 const UNIT_FIELDS = {
-  id: ['unitid', 'equipmentid', 'id', 'stockno', 'stocknumber'],
+  id: ['unitid', 'equipmentid', 'machineid', 'id', 'stockno', 'stocknumber'],
+  customer_name: ['company', 'customer', 'customername', 'owner', 'ownername', 'soldto'],
+  received_on: ['datereceived', 'received', 'receiveddate', 'receivedon'],
+  source: ['source', 'leadsource', 'salesource'],
+  notes: ['descriptionlong', 'notes', 'longdescription'],
+  year: ['year', 'modelyear'],
+  cost: ['cost', 'unitcost', 'dealercost'],
+  sold_price: ['net', 'soldprice', 'saleprice', 'sellprice', 'price', 'amount'],
+  counter_person: ['counterperson', 'salesperson', 'soldby', 'salesrep'],
+  invoice_no: ['invoice', 'invoiceno', 'invoicenumber', 'soldoninvoice'],
+  classification: ['classification', 'class', 'category'],
+  condition: ['unitstate', 'state', 'condition', 'newused'],
   customer_id: ['customerid', 'customerno', 'customernumber', 'custid', 'custno', 'accountnumber', 'owner id', 'ownerid'],
   phone: ['phone', 'customerphone', 'mobile', 'cell'],
   brand: ['brand', 'make', 'manufacturer', 'mfg', 'mfr'],
   model: ['model', 'modelnumber', 'modelno'],
   description: ['description', 'desc', 'unit', 'equipment', 'name'],
   serial: ['serial', 'serialnumber', 'serialno', 'sn', 'vin'],
-  purchased_on: ['purchasedate', 'purchased', 'solddate', 'datesold', 'saledate', 'deliverydate'],
+  purchased_on: ['sold', 'purchasedate', 'purchased', 'solddate', 'datesold', 'saledate', 'deliverydate'],
   warranty_until: ['warrantyexpiration', 'warrantyend', 'warrantyuntil', 'warrantyexpires', 'warrantydate']
 };
 
@@ -153,12 +164,16 @@ function unitsFrom(csv) {
       flyntlok_id: r.id || null,
       customer_ref: r.customer_id || '',
       phone: phone10(r.phone),
-      brand: r.brand || '',
+      brand: (r.brand || '').replace(/\s+Equipment\s*$/i, '').trim(),
       model: r.model || '',
       description: r.description || '',
       serial: r.serial || '',
       purchased_on: isoDate(r.purchased_on),
-      warranty_until: isoDate(r.warranty_until)
+      warranty_until: isoDate(r.warranty_until),
+      customer_name: r.customer_name || '', received_on: isoDate(r.received_on), source: r.source || '', notes: r.notes || '',
+      year: r.year || '', cost: money(r.cost), sold_price: money(r.sold_price), counter_person: r.counter_person || '', invoice_no: r.invoice_no || '',
+      classification: /^un-?classified$/i.test(r.classification || '') ? '' : r.classification || '',
+      condition: /^u|used/i.test(r.condition || '') ? 'used' : 'new'
     });
   }
   return { headers, mapped: Object.keys(map), units: out, problems };

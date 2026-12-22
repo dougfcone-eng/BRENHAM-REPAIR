@@ -548,3 +548,17 @@ CREATE INDEX IF NOT EXISTS labor_timers_wo ON labor_timers(wo_id);
 UPDATE settings SET value = '110'::jsonb WHERE key = 'shop_labor_rate' AND value = '95'::jsonb
   AND NOT EXISTS (SELECT 1 FROM seed_marks WHERE name = 'shop_labor_rate_110');
 INSERT INTO seed_marks(name) VALUES ('shop_labor_rate_110') ON CONFLICT DO NOTHING;
+
+-- Sold machines report: where each machine came from and when we received it
+ALTER TABLE units ADD COLUMN IF NOT EXISTS received_on date;
+ALTER TABLE units ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS sale_line_id integer REFERENCES sale_lines(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS units_purchased ON units(purchased_on);
+-- Unit sales analysis: what the machine cost us and what the customer paid
+ALTER TABLE units ADD COLUMN IF NOT EXISTS year text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS condition text NOT NULL DEFAULT 'new';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS classification text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS cost numeric(10,2);
+ALTER TABLE units ADD COLUMN IF NOT EXISTS sold_price numeric(10,2);
+ALTER TABLE units ADD COLUMN IF NOT EXISTS counter_person text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS invoice_no text NOT NULL DEFAULT '';

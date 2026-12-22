@@ -16,6 +16,7 @@
   "dependencies": {
     "express": "^4.21.2",
     "pdfkit": "^0.15.2",
-    "pg": "^8.13.1"
+    "pg": "^8.13.1",
+    "read-excel-file": "^9.3.32"
   }
 }

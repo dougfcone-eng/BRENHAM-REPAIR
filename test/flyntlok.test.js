@@ -62,3 +62,19 @@ test('inventory columns and categories', () => {
   assert.equal(r.items[1].category, 'equipment');
   assert.equal(r.items[1].cost, null);
 });
+
+test('sold machines and unit sales columns', () => {
+  const r = fl.unitsFrom('Model,VIN,Year,Sold,Customer,Counter Person,Invoice,Net,Cost,Make,Unit State\nRDS691GKA523A3,X1,2026,9/21/2026,Sam Test,Pat,179252,"$7,199.00","$6,450.00",Exmark Equipment,U\n');
+  const u = r.units[0];
+  assert.equal(u.brand, 'Exmark');
+  assert.equal(u.serial, 'X1');
+  assert.equal(u.purchased_on, '2026-09-21');
+  assert.equal(u.customer_name, 'Sam Test');
+  assert.equal(u.sold_price, 7199);
+  assert.equal(u.cost, 6450);
+  assert.equal(u.condition, 'used');
+  const s = fl.unitsFrom('Source,ID,Company,Make,Model,Serial Number,Date Sold,Date Received\nWalk-in,53196,Sam Test,Exmark Equipment,RDS691GKA523A3,X2,2026-10-19,2026-09-19\n').units[0];
+  assert.equal(s.flyntlok_id, '53196');
+  assert.equal(s.received_on, '2026-09-19');
+  assert.equal(s.source, 'Walk-in');
+});
