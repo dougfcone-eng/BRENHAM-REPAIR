@@ -1,5 +1,5 @@
 'use strict';
-/* Special orders: parts a customer ordered. Pink on the board.
+/* Special orders: parts a customer ordered. Tan on the board.
    Ordered -> Parts in (text or email the customer) -> Picked up. Uses app.js helpers. */
 
 const ORD = { ordered: ['Ordered', 'c-k'], arrived: ['Parts in', 'c-k'], picked_up: ['Picked up', 'c-n'], cancelled: ['Cancelled', 'c-n'] };
@@ -15,11 +15,11 @@ function orderCard(o) {
     ${o.wo_tag ? `<small>For repair tag ${esc(o.wo_tag)}</small>` : ''}</a>`;
 }
 
-// The pink column on the repair board
+// The tan column on the repair board
 const ordersColumn = orders => {
   const list = [...orders].sort((a, b) => (a.status === b.status ? 0 : a.status === 'arrived' ? -1 : 1));
   const inN = list.filter(o => o.status === 'arrived').length;
-  return `<section class="col c-k"><h3>Special orders<span>${list.length}</span></h3>
+  return `<section class="col c-k"><h3>Special orders or parts<span>${list.length}</span></h3>
     ${inN ? `<p class="hint" style="margin:-6px 4px 8px"><b>${inN}</b> parts in</p>` : ''}
     ${list.map(orderCard).join('') || '<p class="empty">None</p>'}</section>`;
 };
@@ -46,7 +46,7 @@ async function pageOrders(which) {
   const ordered = list.filter(o => o.status === 'ordered');
   const row = o => `<a class="${o.status === 'arrived' && !o.notified_at ? 'c-r' : ORD[o.status][1]}" href="#/order/${o.id}"><b>${ordNo(o)} · ${esc(o.customer_name)}</b>
     <span>${esc(o.description)}${o.qty !== 1 ? ` × ${o.qty}` : ''}${o.supplier ? ' · ' + esc(o.supplier) : ''} · ${o.status === 'arrived' ? 'in ' + fmtDate(o.arrived_at) : o.status === 'ordered' ? 'ordered ' + fmtDate(o.created_at) : ORD[o.status][0] + ' ' + fmtDate(o.picked_up_at || o.updated_at)}</span>${pill(ORD[o.status])}</a>`;
-  frame('#/repairs', `<div class="bar"><h2>Special orders</h2>
+  frame('#/repairs', `<div class="bar"><h2>Special orders or parts</h2>
       <div class="subnav" style="margin:0"><a href="#/orders" ${!closed ? 'aria-current="page"' : ''}>Open</a><a href="#/orders/closed" ${closed ? 'aria-current="page"' : ''}>Picked up</a><a href="#/repairs">Repair board</a></div>
       <a class="btnlink" href="#/order/new" style="background:var(--ck);color:#fff;border-color:var(--ck)">+ New special order</a></div>
     ${closed ? `<div class="list">${list.map(row).join('') || '<p class="empty">None in the last 90 days.</p>'}</div>` : `
@@ -96,7 +96,7 @@ async function pageOrder(id) {
   const msg = partsInMessage(o);
   const canText = !!o.customer_phone, canEmail = !!o.customer_email;
   frame('#/repairs', `<div class="bar"><h2><span class="big-tag c-k">${ordNo(o)}</span>${esc(o.customer_name)}</h2>${pill(ORD[o.status])}
-      <a class="btnlink" href="#/orders">All special orders</a></div>
+      <a class="btnlink" href="#/orders">All special orders or parts</a></div>
     <p class="mut" style="margin-top:-6px">Ordered ${fmtWhen(o.created_at)}${o.created_by_name ? ' by ' + esc(o.created_by_name) : ''}${o.wo_id ? ` · for <a href="#/repair/${o.wo_id}">repair tag ${esc(o.wo_tag)}</a>` : ''}</p>
     <div class="grid2"><div>
       <div class="panel"><h3>Where is it?</h3>
@@ -254,7 +254,7 @@ async function customerOrdersPanel(c) {
   try {
     const list = await GET('/orders?which=customer&customer_id=' + c.id);
     if (!document.contains(el)) return;
-    el.innerHTML = `<div class="panel c-k" style="margin-top:16px;border-left:6px solid var(--ck)"><h3>Special orders</h3>
+    el.innerHTML = `<div class="panel c-k" style="margin-top:16px;border-left:6px solid var(--ck)"><h3>Special orders or parts</h3>
       ${list.length ? `<div class="list">${list.slice(0, 12).map(o => `<a class="${ORD[o.status][1]}" href="#/order/${o.id}"><b>${ordNo(o)} · ${esc(o.description)}</b><span>${o.status === 'arrived' ? 'In ' + fmtDate(o.arrived_at) : 'Ordered ' + fmtDate(o.created_at)}</span>${pill(ORD[o.status])}</a>`).join('')}</div>` : '<p class="empty">None.</p>'}
       <div class="acts" style="justify-content:flex-start"><a class="btnlink" href="#/order/new/${c.id}">+ Special order a part</a></div></div>`;
   } catch { /* panel is optional */ }

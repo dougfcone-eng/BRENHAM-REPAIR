@@ -285,10 +285,9 @@ async function pageHome() {
         <li><span class="pill c-p">Name</span> first or last name, or the company, like <b>Smith</b>.</li>
         <li><span class="pill c-o">Serial or machine</span> like <b>TimeCutter</b> or part of the serial number.</li>
       </ul>
-      <p class="hint">If everything in the shop is one customer's, their repair board pops up. Picked-up repairs are hidden: tap <b>Show picked up before</b>. Nothing found? The customer may be new: tap <b>Check in a repair</b>.</p>
+      <p class="hint">As soon as the customer is found, their repair board shows here. If several match, tap the right one. Picked-up repairs are hidden: tap <b>Show picked up before</b>. Nothing found? The customer may be new: tap <b>Check in a repair</b>.</p>
     </div>
     <div id="wofind" style="margin-bottom:16px"></div>
-    ${homeOrdersBox(orders)}
     <div class="home">
       ${isCounter() ? `<a class="big c-g" href="#" data-act="newsale">New sale<small>Ring up parts, equipment or service</small></a>` : ''}
       <a class="big c-b" href="#/checkin">Check in a repair<small>Customer, machine, tag number</small></a>
@@ -297,6 +296,10 @@ async function pageHome() {
       <a class="big c-p" href="#/customers">Find a customer<small>Phone number, name or serial number</small></a>
       <a class="big c-o" href="#/warranty">Warranty claims<small><b>${toFile}</b> to submit · <b>${waiting}</b> waiting on manufacturer</small></a>
       ${isCounter() ? `<a class="big c-r" href="#/day">Close the day<small>Count the drawer, deposit bag</small></a>` : ''}
+      <a class="big c-k" href="#/orders">Special orders or parts<small>${(() => {
+        const inN = orders.filter(o => o.status === 'arrived').length, notTold = orders.filter(o => o.status === 'arrived' && !o.notified_at).length, onOrder = orders.filter(o => o.status === 'ordered').length;
+        return `<b>${inN}</b> parts in${notTold ? ` · <b style="color:var(--cr)">${notTold} not told</b>` : ''} · <b>${onOrder}</b> on order`;
+      })()}</small></a>
       <a class="big c-n" href="#/settings">Settings<small>My PIN, add to this device, printing</small></a>
     </div>
     <div class="note">Sales are new: while we run alongside Flyntlok, ask the manager which system to ring sales up in. Cards run on the Gravity machine as now. QuickBooks sync comes next.</div>`);
@@ -321,20 +324,37 @@ const boardHtml = (wos, cols = BOARD, orders) => `<div class="board">${cols.map(
 }).join('')}${orders ? ordersColumn(orders) : ''}</div>`;
 
 // One customer's machines in the shop (from Find a repair)
+// One customer's board: their machines in the shop and their special orders, with buttons to go from there
+async function custBoardData(id) {
+  const [c, wos, ords] = await Promise.all([GET('/customers/' + id), GET('/work-orders'), GET('/orders?which=customer&customer_id=' + id)]);
+  return { c, mine: wos.filter(w => w.customer_id === id), myOrders: ords.filter(o => ['ordered', 'arrived'].includes(o.status)) };
+}
+function custBoardHtml({ c, mine, myOrders }, hitId, inline) {
+  const done = c.repairs.filter(w => ['picked_up', 'cancelled'].includes(w.status));
+  let board = boardHtml(mine, BOARD, myOrders);
+  if (hitId) board = board.replace(`href="#/repair/${hitId}"`, `href="#/repair/${hitId}" data-hit="1"`);
+  const first = esc(c.name.split(' ')[0]);
+  const H = inline ? 'h3' : 'h2';
+  return `<div class="custboard${inline ? ' inline' : ''}">
+    <div class="bar" style="margin:0 0 4px"><${H} style="margin:0">${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</${H}>${pill(CONTACT[c.contact_pref])}${c.ag_status && AG[c.ag_status] ? pill(AG[c.ag_status]) : ''}${c.alert_note ? '<button class="sm c-y" data-act="showalert">Note</button>' : ''}</div>
+    <p class="mut" style="margin:0 0 8px">${esc(c.phones.map(p => fmtPhone(p.phone)).join(' · '))} · <b>${mine.length}</b> machine${mine.length === 1 ? '' : 's'} in the shop${myOrders.length ? ` · <b>${myOrders.length}</b> special order${myOrders.length === 1 ? '' : 's'}` : ''}${c.account_owed > 0 ? ` · owes <b>${money(c.account_owed)}</b> on account` : ''}</p>
+    <div class="acts" style="justify-content:flex-start;margin:0 0 10px">
+      <a class="btnlink" href="#/checkin/${c.id}" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in a repair</a>
+      ${isCounter() ? `<button class="c-g" data-act="newsale" data-cust="${c.id}">+ New sale</button><button class="c-y" data-act="newsale" data-kind="estimate" data-cust="${c.id}">+ Estimate</button>` : ''}
+      <a class="btnlink" href="#/order/new/${c.id}" style="background:var(--ck);color:#fff;border-color:var(--ck)">+ Special order</a>
+      <a class="btnlink" href="#/customer/${c.id}">Customer page</a></div>
+    ${agWarn(c)}
+    ${mine.length || myOrders.length ? '' : `<p class="empty" style="margin:0 0 6px">Nothing of ${first}'s in the shop right now.</p>`}
+    ${board}
+    ${done.length ? `<details style="margin-top:12px"><summary>Show ${done.length} picked up before</summary><div class="list" style="margin-top:8px">${done.map(w => `<a class="c-n" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div></details>` : ''}
+  </div>`;
+}
 async function pageCustomerBoard(id) {
   loading('#/repairs');
-  const [c, wos, ords] = await Promise.all([GET('/customers/' + id), GET('/work-orders'), GET('/orders?which=customer&customer_id=' + id)]);
-  const mine = wos.filter(w => w.customer_id === id);
-  const myOrders = ords.filter(o => ['ordered', 'arrived'].includes(o.status));
-  setTimeout(() => custAlert(c), 0);
-  const done = c.repairs.filter(w => ['picked_up', 'cancelled'].includes(w.status));
-  frame('#/repairs', `<div class="bar"><h2>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</h2>${pill(CONTACT[c.contact_pref])}${c.ag_status && AG[c.ag_status] ? pill(AG[c.ag_status]) : ''}
-      <a class="btnlink" href="#/customer/${c.id}">Customer page</a><a class="btnlink" href="#/checkin/${c.id}" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in another</a></div>
-    <p class="mut" style="margin-top:-6px">${esc(c.phones.map(p => fmtPhone(p.phone)).join(' · '))} · <b>${mine.length}</b> machine${mine.length === 1 ? '' : 's'} in the shop</p>
-    ${agWarn(c)}
-    ${mine.length || myOrders.length ? boardHtml(mine, BOARD, myOrders.length ? myOrders : null) : '<p class="empty">Nothing of theirs in the shop right now.</p>'}
-    <p><a class="btnlink" href="#/order/new/${c.id}">+ Special order for ${esc(c.name.split(' ')[0])}</a></p>
-    ${done.length ? `<details style="margin-top:16px"><summary>Show ${done.length} picked up before</summary><div class="list" style="margin-top:8px">${done.map(w => `<a class="c-n" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div></details>` : ''}`);
+  const d = await custBoardData(id);
+  app.cache.boardCust = d.c;
+  frame('#/repairs', custBoardHtml(d, null, false));
+  custAlert(d.c);
 }
 
 async function pageBoard(filter, sub) {
@@ -350,7 +370,7 @@ async function pageBoard(filter, sub) {
   }
   frame('#/repairs', `<div class="bar"><h2>${closed ? 'Picked up (last 60 days)' : filter === 'ready' ? 'Ready for pickup' : 'Repair board'}</h2>
     <div class="subnav" style="margin:0"><a href="#/repairs" ${!filter ? 'aria-current="page"' : ''}>In the shop</a><a href="#/repairs/ready" ${filter === 'ready' ? 'aria-current="page"' : ''}>Ready</a><a href="#/repairs/closed" ${closed ? 'aria-current="page"' : ''}>Picked up</a></div>
-    <a class="btnlink" href="#/orders" style="background:var(--ck);color:#fff;border-color:var(--ck)">Special orders</a>
+    <a class="btnlink" href="#/orders" style="background:var(--ck);color:#fff;border-color:var(--ck)">Special orders or parts</a>
     <a class="btnlink" href="#/checkin" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in</a></div>${body}`);
 }
 
@@ -498,33 +518,37 @@ async function findRepairs(qv, go) {
     const tagHit = want && open.find(w => (w.tag_prefix || '') + w.tag === want);
     if (go) {
       if (tagHit) { location.hash = '#/repair/' + tagHit.id; return; }
-      if (owners.length === 1) { location.hash = open.length === 1 ? '#/repair/' + open[0].id : '#/repairs/customer/' + owners[0]; return; }
-      if (!open.length && list.length === 1) { location.hash = '#/repair/' + list[0].id; return; }
-      if (!open.length && custs.length === 1) { location.hash = '#/repairs/customer/' + custs[0].id; return; }
+      const one = owners.length === 1 ? owners[0] : custs.length === 1 ? custs[0].id : null;
+      if (one) { location.hash = '#/repairs/customer/' + one; return; }
     }
     if (help) help.hidden = true;
     const row = w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`;
-    const closedHtml = closedList.length ? `<details style="margin-top:6px"><summary>Show ${closedList.length} picked up before</summary><div class="list" style="margin-top:6px">${closedList.map(row).join('')}</div></details>` : '';
-    let repairsHtml;
-    if (owners.length === 1) {
-      // Everything in the shop is one customer's: show their board
-      const w0 = open[0];
-      repairsHtml = `<div class="bar" style="margin:4px 0 8px"><h3 style="margin:0 auto 0 0;font-size:20px">${esc(w0.customer_name)} · ${open.length} in the shop</h3>
-          <a class="btnlink" href="#/customer/${w0.customer_id}">Customer page</a><a class="btnlink" href="#/checkin/${w0.customer_id}">+ Check in another</a></div>
-        ${boardHtml(open).replace(tagHit ? `href="#/repair/${tagHit.id}"` : '\u0000', `href="#/repair/${tagHit && tagHit.id}" data-hit="1"`)}${closedHtml}`;
-    } else {
-      repairsHtml = list.length
-        ? `<p class="hint" style="margin:0"><b>In the shop:</b> ${open.length}</p><div class="list">${open.map(row).join('') || '<p class="empty">Nothing in the shop for this search.</p>'}</div>${closedHtml}`
-        : `<p class="empty">No repairs found for "${esc(qv)}".</p>`;
+    const custBtn = c => `<a class="${CONTACT[c.contact_pref][1]}" href="#" data-act="findcust" data-id="${c.id}"><b>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</b><span>${esc(c.phones.map(x => fmtPhone(x.phone)).join(' · '))}</span>${c.ag_status === 'expired' ? pill(AG.expired) : ''}<span class="btnlink" style="min-height:36px">Show their board</span></a>`;
+    // Found the customer: show their board right here
+    const cid = tagHit ? tagHit.customer_id : owners.length === 1 ? owners[0] : custs.length === 1 ? custs[0].id : null;
+    if (cid) {
+      const others = custs.filter(c => c.id !== cid);
+      await showFindBoard(cid, tagHit && tagHit.id, my);
+      if (my !== findSeq) return;
+      if (others.length) out.insertAdjacentHTML('beforeend', `<details style="margin-top:12px"><summary>${others.length} other customer${others.length === 1 ? '' : 's'} match "${esc(qv)}"</summary><div class="list" style="margin-top:6px">${others.slice(0, 8).map(custBtn).join('')}</div></details>`);
+      return;
     }
-    // Customers who match, so a new repair can be checked in from here
-    const custHtml = custs.length
-      ? `<p class="hint" style="margin:10px 0 0"><b>Customers:</b> ${custs.length}${custs.length === 50 ? '+' : ''} found</p>` +
-        custs.slice(0, 8).map(c => `<a class="${CONTACT[c.contact_pref][1]}" href="#/customer/${c.id}"><b>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</b><span>${esc(c.phones.map(x => fmtPhone(x.phone)).join(' · '))}</span>${c.ag_status === 'expired' ? pill(AG.expired) : ''}<span class="btnlink" data-href="#/checkin/${c.id}" style="min-height:36px">Check in a repair</span></a>`).join('')
-      : `<p class="empty">No customers found either. New customer? <a href="#/customer/new">Add them</a>.</p>`;
-    // Repairs found and no customer match: no need for the 'add a customer' line
-    out.innerHTML = repairsHtml + (list.length && !custs.length ? '' : `<div class="list" style="margin-top:10px">${custHtml}</div>`);
+    // Several customers: pick one to see their board
+    out.innerHTML = custs.length
+      ? `<p class="hint" style="margin:0 0 6px"><b>${custs.length}${custs.length === 50 ? '+' : ''} customers match.</b> Tap the right one to see their repair board.</p><div class="list">${custs.slice(0, 10).map(custBtn).join('')}</div>
+         ${open.length ? `<p class="hint" style="margin:12px 0 0"><b>In the shop:</b> ${open.length}</p><div class="list">${open.map(row).join('')}</div>` : ''}`
+      : list.length
+        ? `<p class="hint" style="margin:0"><b>In the shop:</b> ${open.length}</p><div class="list">${open.map(row).join('') || '<p class="empty">Nothing in the shop for this search.</p>'}</div>${closedList.length ? `<details style="margin-top:6px"><summary>Show ${closedList.length} picked up before</summary><div class="list" style="margin-top:6px">${closedList.map(row).join('')}</div></details>` : ''}`
+        : `<p class="empty">Nobody found for "${esc(qv)}". New customer? <a href="#/customer/new">Add them</a>.</p>`;
   } catch (e) { oops(e); }
+}
+async function showFindBoard(cid, hitId, seq) {
+  const out = $('#wofind');
+  const d = await custBoardData(cid);
+  if ((seq && seq !== findSeq) || !document.contains(out)) return;
+  app.cache.boardCust = d.c;
+  out.innerHTML = custBoardHtml(d, hitId, true);
+  custAlert(d.c);
 }
 function customerSearch(input, targetSel, linkFn) {
   clearTimeout(searchT);
@@ -1182,3 +1206,5 @@ ACT.custalertclear = async () => {
   if (!confirm('Remove the counter note?')) return;
   try { await api('PUT', `/customers/${app.cache.cust.id}/alert`, { alert_note: '' }); refresh(); } catch (e) { oops(e); }
 };
+ACT.showalert = () => { const c = app.cache.boardCust; if (c) { app.alertSeen = {}; custAlert(c); } };
+ACT.findcust = async d => { findSeq++; try { await showFindBoard(Number(d.id), null, findSeq); } catch (e) { oops(e); } };

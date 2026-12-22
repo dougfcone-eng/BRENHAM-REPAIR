@@ -93,8 +93,8 @@ body.practice header{background:#3a2412}
 .ytog input:focus-visible+span{outline:3px solid var(--cb)}
 .tagrow .tagin{margin-top:0}
 
-/* Special orders: pink */
-:root{--ck:light-dark(#c2186b,#ff7eb6);--ckt:light-dark(#fde4f0,#3d1a2b)}
+/* Special orders: light tan */
+:root{--ck:light-dark(#8a6236,#d9b48a);--ckt:light-dark(#f4ead9,#3a2e20)}
 .c-k{--c:var(--ck);--ct:var(--ckt)}
 .card.partsin{border:3px solid var(--ck);box-shadow:0 0 0 3px var(--ckt)}
 .inflag{background:var(--ck);color:#fff !important;border-radius:6px;padding:2px 8px;font-weight:700;width:max-content}
@@ -117,3 +117,4 @@ body.practice header{background:#3a2412}
 .convert{background:var(--ct);border:2px solid var(--c);margin-bottom:16px}
 .convert .big-btn{min-height:60px;font-size:20px;padding:0 26px}
 .card[data-hit]{outline:4px solid var(--ink);outline-offset:2px}
+.custboard.inline{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:14px;margin-top:4px}
