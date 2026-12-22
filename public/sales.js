@@ -31,7 +31,7 @@ const saleNo = s => (DOCK[s.kind || 'sale'][1]) + '-' + s.number;
 const cardCo = () => esc(app.settings.card_processor || 'card');
 
 function salesNav(active) {
-  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/sales/quotes', 'Estimates & orders'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory'], ['#/used', 'Used equipment'], ['#/reports', 'Reports', 1]];
+  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/sales/quotes', 'Estimates & orders'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory'], ['#/used', 'Used equipment']];
   return `<div class="bar"><h2>Sales</h2><button class="pri" data-act="newsale" style="min-height:52px;font-size:18px">+ New sale</button>
       <button data-act="newsale" data-kind="estimate" class="c-y" style="min-height:52px">+ New estimate</button><button data-act="newsale" data-kind="order" class="c-b" style="min-height:52px">+ New sales order</button></div>
     <nav class="subnav" aria-label="Sales">${tabs.filter(x => !x[2] || isMgr()).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
@@ -905,9 +905,9 @@ function rptRange(k) {
   return [new Date(y, m, 1), n];
 }
 async function pageReports() {
-  if (!isMgr()) { location.hash = '#/sales'; return; }
+  if (!isMgr()) { location.hash = '#/'; return; }
   const st = app.cache.rpt = app.cache.rpt || { from: ymd(rptRange('year')[0]), to: ymd(new Date()), by: 'sold', cond: { new: true, used: true }, brands: {}, off: {} };
-  loading('#/sales');
+  loading('#/reports');
   let rows = [];
   try { rows = await GET(`/reports/unit-sales?from=${st.from}&to=${st.to}&by=${st.by}`); } catch (e) { oops(e); }
   st.rows = rows;
@@ -915,7 +915,7 @@ async function pageReports() {
   const brands = [...new Set([...BRANDS, ...rows.map(r => r.brand || 'No brand')])];
   const count = b => rows.filter(r => (r.brand || 'No brand') === b).length;
   for (const b of brands) if (st.brands[b] === undefined) st.brands[b] = true;
-  frame('#/sales', `${salesNav('#/reports')}
+  frame('#/reports', `<div class="bar"><h2>Reports</h2></div>
     <div class="rpt-controls noprint panel">
       <h3 style="margin-top:0">Unit sales analysis</h3>
       <div class="row"><label>From<input type="date" id="rfrom" value="${st.from}"></label><label>To<input type="date" id="rto" value="${st.to}"></label>

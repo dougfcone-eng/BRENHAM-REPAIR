@@ -182,13 +182,13 @@ function stopIdle() { clearInterval(idleT); }
 
 // ---------- Page frame ----------
 
-const NAV = [['#/', 'Home'], ['#/mine', 'My jobs'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in'], ['#/sales', 'Sales', 1], ['#/customers', 'Customers'], ['#/warranty', 'Warranty'], ['#/settings', 'Settings']];
+const NAV = [['#/', 'Home'], ['#/mine', 'My jobs'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in'], ['#/sales', 'Sales', 1], ['#/customers', 'Customers'], ['#/warranty', 'Warranty'], ['#/reports', 'Reports', 2], ['#/settings', 'Settings']];
 
 function frame(active, body) {
   $('#app').innerHTML = `${practiceBar()}<header><div class="wrap">
     <div class="top"><a href="#/">${logoBlock()}</a><div><h1>Shop system</h1><p>${esc(app.settings.shop?.address || '')}</p></div>
       <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span>${refreshBtn()}<button data-act="lock">Lock / switch person</button></div></div>
-    <nav aria-label="Main">${NAV.filter(n => !n[2] || isCounter()).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
+    <nav aria-label="Main">${NAV.filter(n => !n[2] || (n[2] === 2 ? isMgr() : isCounter())).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
   </div></header><main class="wrap" id="main">${timerBar()}${backBar()}${body}</main>`;
 }
 // Go back button on every screen (home gets one only when a customer is open)
