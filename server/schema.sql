@@ -395,3 +395,41 @@ ALTER TABLE units ADD COLUMN IF NOT EXISTS bar_gauge text NOT NULL DEFAULT '';
 
 -- Old part numbers an item replaces (one per line). Searching an old number finds the new part.
 ALTER TABLE items ADD COLUMN IF NOT EXISTS old_part_nos text NOT NULL DEFAULT '';
+
+-- Parts by machine model (mowers etc.): blades, belts, filters, plugs. Managers add and fix rows.
+CREATE TABLE IF NOT EXISTS model_parts (
+  id           serial PRIMARY KEY,
+  brand        text NOT NULL DEFAULT '',
+  models       text NOT NULL DEFAULT '',   -- model names it fits, comma separated (e.g. TimeCutter, SS4200)
+  deck         text NOT NULL DEFAULT '',   -- deck size in inches, blank = any
+  kind         text NOT NULL DEFAULT 'other',
+  part_no      text NOT NULL DEFAULT '',
+  old_part_nos text NOT NULL DEFAULT '',
+  description  text NOT NULL DEFAULT '',
+  qty          integer NOT NULL DEFAULT 1,
+  note         text NOT NULL DEFAULT '',
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+-- Starting list, from dealer and maker listings (Dec 2026). Check model and serial before ordering.
+INSERT INTO model_parts(brand, models, deck, kind, part_no, old_part_nos, description, qty, note)
+SELECT * FROM (VALUES
+  ('Toro', 'TimeCutter, SS4200, SS4235, SS4260', '42', 'deck belt', '119-8819', '', 'Deck V-belt, 42 in TimeCutter', 1, 'Toro also lists 147-2924 for this belt. Check model and serial.'),
+  ('Toro', 'TimeCutter, ZS 5000, 74387', '50', 'deck belt', '119-8820', '', 'Deck belt, 50 in TimeCutter (2011 to 2015)', 1, 'Newer 50 in decks may use 139-2399. Check model and serial.'),
+  ('Exmark', 'Lazer Z', '60', 'blade', '103-6403', '', 'Blade, notched, 20.5 in (15/16 in hole)', 3, 'Other styles: 103-6383 solid, 103-6388 low lift, 103-6393 mulching, 103-6398 extreme.'),
+  ('Exmark', 'Lazer Z', '60', 'blade', '103-6383', '', 'Blade, solid, 60 in deck', 3, ''),
+  ('Exmark', 'Lazer Z', '60', 'blade', '103-6388', '', 'Blade, low lift, 60 in deck', 3, ''),
+  ('Exmark', 'Lazer Z', '60', 'blade', '103-6393', '', 'Blade, mulching, 60 in deck', 3, ''),
+  ('Exmark', 'Lazer Z', '60', 'blade', '103-6398', '', 'Blade, extreme, 60 in deck', 3, ''),
+  ('Exmark', 'Lazer Z', '60', 'deck belt', '1-633127', '', 'Belt, blade drive, 60 in deck', 1, 'Exmark numbers changed over the years: check the serial.'),
+  ('Scag', 'Freedom Z, SFZ61, SMFZ61, Turf Tiger, SMT61', '61', 'blade', '482879', '', 'Cutter blade, 21 in, for 61 in deck', 3, 'Aftermarket blades also list 48111 for this blade.'),
+  ('EGO', 'LM2100, LM2100SP, LM2101, LM2102SP, LM2140SP', '21', 'blade', 'AB2100', '3705938001', 'Mower blade, 21 in', 1, ''),
+  ('EGO', 'LM2130, LM2133, LM2130SP, LM2135SP, LM2150SP, LM2156SP', '21', 'blade', 'AB2101D', '', 'Mulching blade set, 21 in', 1, 'Not for the LM2100 line.'),
+  ('Toro', 'Recycler', '21', 'blade', '89914P', '', 'Blade, 21 in Recycler and Lawn-Boy', 1, 'Check model and serial.'),
+  ('Toro', 'Super Recycler', '21', 'blade', '108-3759-03', '', 'Blade, 21 in Super Recycler, standard bagging', 1, 'Check model and serial.'),
+  ('Toro', 'Super Recycler', '21', 'air filter', '130-8165', '', 'Air filter, Super Recycler', 1, ''),
+  ('Toro', 'Super Recycler', '21', 'spark plug', '130-8167', '', 'Spark plug, Super Recycler', 1, ''),
+  ('Toro', 'Recycler, Super Recycler', '21', 'service kit', '130-8147', '', 'Walk-behind maintenance kit, Briggs and Stratton engine (oil, plug, air filter, stabilizer)', 1, ''),
+  ('Toro', 'Recycler, Super Recycler', '21', 'service kit', '130-8148', '', 'Maintenance kit, Briggs EXi 163cc engine', 1, 'Only for serial 400000000 and up.')
+) AS v(brand, models, deck, kind, part_no, old_part_nos, description, qty, note)
+WHERE NOT EXISTS (SELECT 1 FROM model_parts);

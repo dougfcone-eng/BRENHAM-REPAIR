@@ -348,6 +348,29 @@ function supersedeHtml(i, q) {
   return i.old_part_nos ? `<span class="supersede sm">Replaces old # ${esc(i.old_part_nos.split('\n').join(', '))}</span>` : '';
 }
 
+// Parts by machine model (blades, belts, filters, plugs): from the shop's list in Inventory
+const MP_KIND = { blade: 'Blade', 'deck belt': 'Deck belt', 'drive belt': 'Drive belt', 'air filter': 'Air filter', 'oil filter': 'Oil filter', 'fuel filter': 'Fuel filter', 'spark plug': 'Spark plug', 'service kit': 'Service kit', other: 'Part' };
+let mpT;
+async function loadModelParts(sel, text, target) {
+  const box = $(sel); if (!box) return;
+  const q = String(text || '').trim();
+  if (q.length < 3) { box.innerHTML = ''; return; }
+  try {
+    const rows = await GET('/model-parts?q=' + encodeURIComponent(q));
+    if (!document.contains(box)) return;
+    box.innerHTML = modelPartsHtml(rows, target, q);
+  } catch (e) { box.innerHTML = ''; }
+}
+function modelPartsHtml(rows, target, q) {
+  if (!rows.length) return target === 'sale' ? `<p class="hint">No parts on our list for "${esc(q)}". Managers can add them under Inventory → Parts by model.</p>` : '';
+  const btn = r => target === 'repair' ? `<button type="button" class="sm pri" data-act="mpaddwo" data-id="${r.id}">Add to repair</button>`
+    : target === 'sale' ? `<button type="button" class="sm pri" data-act="mpaddsale" data-id="${r.id}">Add</button>` : '';
+  app.cache.mpRows = rows;
+  return `<p class="hint" style="margin:6px 0 4px"><b>Parts for this machine</b> (from our list: check model and serial)</p>
+    <div class="list">${rows.map(r => `<div class="chainrow"><span>${r.via_old ? `<span class="supersede">Old # <s>${esc(r.via_old)}</s> → now <b>${esc(r.part_no)}</b></span>` : ''}<b>${esc(MP_KIND[r.kind] || 'Part')}</b> · <b class="mono">${esc(r.part_no)}</b> · ${esc(r.description)}${r.qty > 1 ? ` · <b>${r.qty} needed</b>` : ''}${r.deck ? ` · ${esc(r.deck)} in deck` : ''}
+      ${r.item_id ? ` · ${money(r.list_price)} · ${r.on_hand} on hand` : ' · <small>not in inventory</small>'}${r.old_part_nos ? `<br><small>Replaces old # ${esc(r.old_part_nos.split('\n').join(', '))}</small>` : ''}${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</span>${btn(r)}</div>`).join('')}</div>`;
+}
+
 // Chain suggestion from the saw model + bar size, pitch and gauge (chains.js)
 function chainHintHtml(unitText, bar, pitch, gauge, addable) {
   if (!bar) return '<p class="hint" style="margin:0">Type the bar size and the matching chain shows here.</p>';
@@ -542,6 +565,7 @@ async function pageRepair(id) {
               <td><button class="sm" data-act="linedel" data-id="${l.id}" aria-label="Remove">Remove</button></td></tr>`).join('')}
             </tbody></table></div>
             <p>Total ${money(partsTotal)}${partsTotal !== custTotal ? ` · customer pays ${money(custTotal)} · warranty ${money(partsTotal - custTotal)}` : ''}</p>` : '<p class="empty">Nothing added yet.</p>'}
+          ${open ? '<div id="mpbox" class="mpbox"></div>' : ''}
           <form data-form="line" style="margin-top:10px">
             <div class="row"><label>Type<select name="kind"><option value="part">Part</option><option value="labor">Labor (hours)</option><option value="service">Service</option></select></label>
               <label>Part number<input name="part_no" autocapitalize="characters"></label></div>
@@ -565,7 +589,7 @@ async function pageRepair(id) {
           <ul class="timeline" style="margin-top:14px">${w.events.map(e => `<li class="${e.kind === 'status' ? 'status' : ''}">${esc(e.text)}<small>${esc(e.staff_name || '')} · ${fmtWhen(e.created_at)}</small></li>`).join('')}</ul>
         </div>
       </div>
-    </div>`);
+    </div>`);  if (open && !isSawText(w.unit_text)) loadModelParts('#mpbox', [w.unit_brand, w.unit_text].filter(Boolean).join(' '), 'repair');
 }
 
 // ---------- Check in ----------
@@ -589,11 +613,12 @@ async function pageCheckin(customerId) {
       ${c ? `<fieldset><legend>2. Machine</legend>
         ${c.units.length ? `<label>Pick a machine on file<select name="unit_id" data-act-change="unitpick"><option value="">Not listed: type it below</option>
           ${c.units.map(u => `<option value="${u.id}">${esc([u.brand, u.model || u.description].filter(Boolean).join(' '))}${u.serial ? ' · ' + esc(u.serial) : ''}</option>`).join('')}</select></label>` : ''}
-        <div id="newunit"><div class="row" style="margin-top:10px"><label>Brand<input name="brand" list="brands"></label><label>Model or description<input name="unit_text" placeholder="e.g. Toro TimeCutter 50 in" data-act-input="mxguess"></label><label>Serial number<input name="serial" autocapitalize="characters"></label></div>
+        <div id="newunit"><div class="row" style="margin-top:10px"><label>Brand<input name="brand" list="brands" data-act-input="mpbrand"></label><label>Model or description<input name="unit_text" placeholder="e.g. Toro TimeCutter 50 in" data-act-input="mxguess"></label><label>Serial number<input name="serial" autocapitalize="characters"></label></div>
           <label class="chk"><input type="checkbox" name="save_unit" checked> Save this machine to the customer's file</label></div>
         <datalist id="brands">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
         <h4 style="margin:14px 0 4px">Chainsaw bar, batteries and hours</h4>
         <div id="mxbox">${machineExtrasHtml({})}</div>
+        <div id="mpbox" class="mpbox"></div>
       </fieldset>
       <fieldset><legend>3. Tag and problem</legend>
         <div class="row"><div><label for="tagin">Tag number on the machine</label>
@@ -1311,6 +1336,12 @@ document.addEventListener('input', e => {
   }
   if (t === 'chainhint') refreshChainHint(e.target);
   if (t === 'mxguess') { const b = $('#mxbox [name=bar_size]'); if (b) refreshChainHint(b); }
+  if (t === 'mxguess' || t === 'mpbrand') {
+    clearTimeout(mpT);
+    const f = e.target.closest('form');
+    const txt = `${f.querySelector('[name=brand]')?.value || ''} ${f.querySelector('[name=unit_text]')?.value || ''}`;
+    mpT = setTimeout(() => (isSawText(txt) ? ($('#mpbox').innerHTML = '') : loadModelParts('#mpbox', txt, 'info')), 350);
+  }
   if (t === 'mxguess' && isSawText(e.target.value)) {
     const cb = $('#mxbox [name=is_saw]');
     if (cb && !cb.checked) { cb.checked = true; $('#mxbox .mxsaw').hidden = false; }
@@ -1355,6 +1386,7 @@ document.addEventListener('change', async e => {
     $('#newunit').hidden = !!e.target.value;
     const u = (app.cache.checkin?.c?.units || []).find(x => x.id === Number(e.target.value));
     $('#mxbox').innerHTML = machineExtrasHtml(u || {}, u ? [u.brand, u.model, u.description].join(' ') : '');
+    if (u && !isSawText([u.brand, u.model, u.description].join(' '))) loadModelParts('#mpbox', [u.brand, u.model, u.description].join(' '), 'info'); else $('#mpbox').innerHTML = '';
   }
   if (t === 'chainhint') refreshChainHint(e.target);
   if (t === 'mxsaw') e.target.closest('.mx').querySelector('.mxsaw').hidden = !e.target.checked;
@@ -1444,6 +1476,14 @@ ACT.chainadd = async d => {
     const it = await findItemByPart(d.pn);
     await POST(`/work-orders/${app.cache.wo.id}/lines`, { kind: 'part', part_no: it ? it.part_no : d.pn, description: it ? it.description : d.desc, qty: 1, price: it ? it.price : 0 });
     toast(it ? `Added ${it.description}` : 'Added. Not in inventory: type the price on the line.');
+    refresh();
+  } catch (e) { oops(e); }
+};
+ACT.mpaddwo = async d => {
+  const r = (app.cache.mpRows || []).find(x => x.id === Number(d.id)); if (!r) return;
+  try {
+    await POST(`/work-orders/${app.cache.wo.id}/lines`, { kind: 'part', part_no: r.part_no, description: r.description, qty: r.qty, price: r.item_id ? r.list_price : 0 });
+    toast(r.item_id ? 'Added' : 'Added. Not in inventory: type the price on the line.');
     refresh();
   } catch (e) { oops(e); }
 };

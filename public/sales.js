@@ -148,6 +148,9 @@ function renderSale(s, payWith) {
       <div class="panel" style="margin-top:16px"><h3>2. What they're buying</h3>
         ${open ? `<label>Scan a barcode, or type a part number or name<input id="itemq" data-act-input="itemfind" autocomplete="off" placeholder="Part #, barcode or name" enterkeyhint="search"></label>
           <div id="itemresults" class="pick"></div>
+          <details style="margin-top:8px"><summary><b>Find parts by machine model</b> (blades, belts, filters, plugs)</summary>
+            <label style="margin-top:6px">Brand, model and deck size<input id="mpq" data-act-input="mpfind" autocomplete="off" placeholder="e.g. Lazer Z 60, TimeCutter 42, LM2100, or a part #"></label>
+            <div id="mpsale"></div></details>
           <details class="chainfind" style="margin-top:8px"><summary><b>Find a chain</b> (STIHL or ECHO)</summary>
             <label style="margin-top:6px">Saw and bar size<input id="chainq" data-act-input="chainfind" autocomplete="off" placeholder='e.g. MS 271 18, CS-590 20", or a chain part #'></label>
             <div id="chainres"></div></details>` : ''}
@@ -459,10 +462,11 @@ const printPdf = async url => {
 async function pageInventory(filter) {
   if (!isCounter()) { location.hash = '#/'; return; }
   loading('#/sales');
+  if (filter === 'models') return pageModelParts();
   const list = await GET('/items' + (filter === 'low' ? '?low=1' : ''));
   frame('#/sales', `${salesNav('#/inventory')}
     <div class="bar"><label style="flex:1">Search by part number, barcode, name or brand<input id="invq" data-act-input="invfind" autocomplete="off"></label>
-      <div class="subnav" style="margin:0"><a href="#/inventory" ${filter !== 'low' ? 'aria-current="page"' : ''}>Recent</a><a href="#/inventory/low" ${filter === 'low' ? 'aria-current="page"' : ''}>Low stock</a></div>
+      <div class="subnav" style="margin:0"><a href="#/inventory" ${filter !== 'low' ? 'aria-current="page"' : ''}>Recent</a><a href="#/inventory/low" ${filter === 'low' ? 'aria-current="page"' : ''}>Low stock</a><a href="#/inventory/models">Parts by model</a></div>
       ${isMgr() ? '<button class="pri" data-act="itemedit" data-id="">+ Add an item</button>' : ''}</div>
     <div id="itemform"></div>
     <div id="invlist" class="list">${invRows(list)}</div>
@@ -747,3 +751,46 @@ ACT.salechainadd = async d => {
     if (s) toast('Chain added');
   } catch (e) { oops(e); }
 };
+document.addEventListener('input', e => { if (e.target.dataset.actInput === 'mpfind') { clearTimeout(mpT); const v = e.target.value; mpT = setTimeout(() => loadModelParts('#mpsale', v, 'sale'), 300); } });
+ACT.mpaddsale = async d => {
+  const r = (app.cache.mpRows || []).find(x => x.id === Number(d.id)); if (!r) return;
+  try {
+    if (r.item_id) { for (let i = 0; i < r.qty; i++) await ACT.additem({ id: r.item_id }); toast(`Added ${r.qty > 1 ? r.qty + ' × ' : ''}${r.description}`); return; }
+    const price = prompt(`${r.part_no} ${r.description}\n\nNot in inventory. Price each ($):`);
+    if (price === null) return;
+    if (!(Number(price) > 0)) return toast('Type the price, like 24.99');
+    const s = await saveSale(() => POST(`/sales/${app.cache.sale.id}/lines`, { kind: 'part', part_no: r.part_no, description: r.description, qty: r.qty, price: Number(price), taxable: true }));
+    if (s) toast('Added');
+  } catch (e) { oops(e); }
+};
+
+// Inventory → Parts by model: the shop's list of which blade, belt, filter or plug fits which machine
+async function pageModelParts() {
+  loading('#/sales');
+  const rows = await GET('/model-parts');
+  app.cache.mpAll = rows;
+  const groups = {};
+  for (const r of rows) (groups[`${r.brand} ${r.models}`] = groups[`${r.brand} ${r.models}`] || []).push(r);
+  frame('#/sales', `${salesNav('#/inventory')}
+    <div class="bar"><h2>Parts by model</h2>${isMgr() ? '<button class="pri" data-act="mpnew">+ Add a part for a model</button>' : ''}</div>
+    <p class="hint">Which blade, belt, filter and plug fits each machine. It shows at check-in, on the repair, and on sales. Always check the model and serial: makers change parts by serial range.${isMgr() ? '' : ' Only a manager can change this list.'}</p>
+    <div id="mpform"></div>
+    ${Object.entries(groups).map(([g, list]) => `<div class="panel" style="margin-top:12px"><h3>${esc(g)}</h3><div class="list">${list.map(r => `<div class="chainrow"><span><b>${esc(MP_KIND[r.kind] || 'Part')}</b> · <b class="mono">${esc(r.part_no)}</b> · ${esc(r.description)}${r.deck ? ` · ${esc(r.deck)} in deck` : ''}${r.qty > 1 ? ` · ${r.qty} needed` : ''}${r.item_id ? ` · ${money(r.list_price)} · ${r.on_hand} on hand` : ' · <small>not in inventory</small>'}${r.old_part_nos ? `<br><small>Replaces old # ${esc(r.old_part_nos.split('\n').join(', '))}</small>` : ''}${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</span>
+      ${isMgr() ? `<button class="sm" data-act="mpedit" data-id="${r.id}">Change</button>` : ''}</div>`).join('')}</div></div>`).join('') || '<p class="empty">Nothing on the list yet.</p>'}`);
+}
+function mpForm(r) {
+  const v = r || { brand: '', models: '', deck: '', kind: 'blade', part_no: '', old_part_nos: '', description: '', qty: 1, note: '' };
+  return `<form class="form panel" data-form="mpsave" data-id="${r ? r.id : ''}" style="max-width:none;margin-top:12px"><h3>${r ? 'Change part' : 'Add a part for a model'}</h3>
+    <div class="row"><label>Brand<input name="brand" list="brands4" value="${esc(v.brand)}"></label><label>Models it fits (comma between)<input name="models" required value="${esc(v.models)}" placeholder="e.g. TimeCutter, SS4200, SS4235"></label><label>Deck size (in)<input name="deck" inputmode="numeric" value="${esc(v.deck)}" placeholder="Blank = any"></label></div>
+    <div class="row"><label>Kind<select name="kind">${Object.entries(MP_KIND).map(([k, t]) => `<option value="${k}" ${v.kind === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label><label>Part number<input name="part_no" value="${esc(v.part_no)}" autocapitalize="characters"></label><label>How many per machine<input name="qty" inputmode="numeric" value="${v.qty}"></label></div>
+    <label>Description<input name="description" value="${esc(v.description)}"></label>
+    <label>Old part numbers it replaces (one per line)<textarea name="old_part_nos" rows="2" autocapitalize="characters">${esc(v.old_part_nos)}</textarea></label>
+    <label>Note (serial ranges, what to check)<input name="note" value="${esc(v.note)}"></label>
+    <datalist id="brands4">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
+    <div class="acts">${r ? '<button type="button" data-act="mpdel">Remove</button>' : ''}<button type="button" data-act="mpcancel">Cancel</button><button class="pri">Save</button></div></form>`;
+}
+ACT.mpnew = () => { $('#mpform').innerHTML = mpForm(null); $('#mpform [name=brand]').focus(); };
+ACT.mpedit = d => { const r = app.cache.mpAll.find(x => x.id === Number(d.id)); $('#mpform').innerHTML = mpForm(r); window.scrollTo(0, 0); };
+ACT.mpcancel = () => { $('#mpform').innerHTML = ''; };
+ACT.mpdel = async () => { const id = $('#mpform form').dataset.id; if (!confirm('Remove this part from the list?')) return; try { await api('DELETE', '/model-parts/' + id); toast('Removed'); refresh(); } catch (e) { oops(e); } };
+FORM.mpsave = async (f, form) => { try { const id = form.dataset.id; if (id) await PATCH('/model-parts/' + id, f); else await POST('/model-parts', f); toast('Saved'); refresh(); } catch (e) { oops(e); } };
