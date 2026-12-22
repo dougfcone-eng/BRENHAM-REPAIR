@@ -97,7 +97,10 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
 
   // ---------- Sales ----------
 
-  const SALE_COLS = `s.id, s.number, s.customer_id, s.wo_id, s.status, s.tax_mode, s.tax_rate, s.ag_number, s.ag_expired_ok,
+  const SALE_COLS = `s.id, s.number, s.kind, s.valid_until, s.from_id, s.converted_to, (s.kind = 'estimate' AND s.status = 'open' AND s.valid_until < ${LOCAL_DATE('now()')}) AS expired,
+    c.alert_note AS customer_alert, c.credit_limit AS customer_credit_limit,
+    COALESCE((SELECT sum(p.amount) FROM payments p JOIN sales s2 ON s2.id = p.sale_id WHERE s2.customer_id = c.id AND p.method = 'account' AND p.status = 'pending'), 0) AS customer_owed,
+    s.customer_id, s.wo_id, s.status, s.tax_mode, s.tax_rate, s.ag_number, s.ag_expired_ok,
     s.exempt_note, s.notes, s.subtotal, s.taxable_sub, s.tax, s.total, s.created_by, s.created_at, s.paid_at, s.voided_at,
     s.void_reason, s.signed_name, s.signed_at, (s.signature IS NOT NULL) AS signed, c.name AS customer_name, c.company AS customer_company, c.email AS customer_email, c.contact_pref, c.rcpt_print, c.rcpt_text, c.rcpt_email, c.ag_number AS customer_ag_number,
     c.ag_expires AS customer_ag_expires, (CASE WHEN w.tag_prefix = '' THEN w.tag::text ELSE w.tag_prefix || '-' || w.tag::text END) AS wo_tag, w.number AS wo_number, st.name AS created_by_name,
@@ -138,14 +141,15 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
   async function openSale(c, id) {
     const s = (await c.query('SELECT * FROM sales WHERE id=$1 FOR UPDATE', [id])).rows[0];
     if (!s) throw new Bad('Sale not found.', 404);
-    if (s.status !== 'open') throw new Bad(s.status === 'paid' ? 'This sale is already paid. Start a new sale.' : 'This sale was voided.');
+    if (s.status !== 'open') throw new Bad(s.status === 'paid' ? 'This sale is already paid. Start a new sale.' : s.status === 'converted' ? 'This was made into an invoice already. Open the invoice.' : 'This sale was voided.');
     return s;
   }
 
   r.get('/sales', counter, wrap(async (req, res) => {
     const which = req.query.which || 'today';
     let where, params = [];
-    if (which === 'open') where = "s.status = 'open'";
+    if (which === 'open') where = "s.status = 'open' AND s.kind = 'sale'";
+    else if (which === 'quotes') where = "s.status = 'open' AND s.kind <> 'sale'";
     else if (which === 'customer') { where = 's.customer_id = $1'; params = [Number(req.query.customer_id) || 0]; }
     else if (which === 'date') { where = `(s.status <> 'open' AND ${LOCAL_DATE('COALESCE(s.paid_at, s.voided_at)')} = $1)`; params = [dateOrNull(req.query.date)]; }
     else if (which === 'search') {
@@ -154,7 +158,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       where = `(s.number = $1 OR c.name ILIKE $2 OR c.company ILIKE $2 OR EXISTS (SELECT 1 FROM customer_phones p WHERE p.customer_id = c.id AND p.phone LIKE $3)
         OR EXISTS (SELECT 1 FROM sale_lines l WHERE l.sale_id = s.id AND (l.serial ILIKE $2 OR l.part_no ILIKE $2 OR l.description ILIKE $2)))`;
       params = [num, `%${qs}%`, `%${qs.replace(/\D/g, '') || 'x'}%`];
-    } else where = `(s.status = 'open' OR ${LOCAL_DATE('COALESCE(s.paid_at, s.created_at)')} = ${LOCAL_DATE('now()')})`;
+    } else where = `s.kind = 'sale' AND (s.status = 'open' OR ${LOCAL_DATE('COALESCE(s.paid_at, s.created_at)')} = ${LOCAL_DATE('now()')})`;
     res.json(await db.all(`SELECT ${SALE_COLS} ${SALE_FROM} WHERE ${where} ORDER BY s.id DESC LIMIT 200`, params));
   }));
 
@@ -165,9 +169,43 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     const rate = Number(await setting('sales_tax_rate', 8.25));
     const custId = b.customer_id ? Number(b.customer_id) : null;
     if (custId && !(await db.one('SELECT id FROM customers WHERE id=$1', [custId]))) throw new Bad('Customer not found.', 404);
-    const s = await db.one('INSERT INTO sales(customer_id, tax_rate, created_by) VALUES ($1,$2,$3) RETURNING id, number',
-      [custId, rate, req.staff.id]);
+    const kind = ['estimate', 'order'].includes(b.kind) ? b.kind : 'sale';
+    if (kind !== 'sale' && !custId) throw new Bad(kind === 'estimate' ? 'Pick the customer for the estimate.' : 'Pick the customer for the sales order.');
+    // An estimate is good for 90 days
+    const s = await db.one(`INSERT INTO sales(customer_id, tax_rate, created_by, kind, valid_until)
+      VALUES ($1,$2,$3,$4, CASE WHEN $4 = 'estimate' THEN ${LOCAL_DATE('now()')} + 90 END) RETURNING id, number`,
+      [custId, rate, req.staff.id, kind]);
     res.json(s);
+  }));
+
+  // Estimate or sales order -> invoice: a new sale with the same lines. The estimate stays in the customer's history.
+  r.post('/sales/:id/convert', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const out = await db.tx(async c => {
+      const s = await openSale(c, id);
+      if (s.kind === 'sale') throw new Bad('This is already a sale.');
+      const exp = (await c.query(`SELECT valid_until < ${LOCAL_DATE('now()')} AS expired FROM sales WHERE id=$1`, [id])).rows[0];
+      if (s.kind === 'estimate' && exp.expired) throw new Bad('This estimate is past its 90 days. Check the prices, then tap Renew for 90 more days.');
+      if (!(await c.query('SELECT 1 FROM sale_lines WHERE sale_id=$1', [id])).rowCount) throw new Bad('Nothing on it yet.');
+      const rate = Number(await setting('sales_tax_rate', 8.25));
+      const n = (await c.query(`INSERT INTO sales(customer_id, wo_id, tax_mode, tax_rate, ag_number, ag_expired_ok, exempt_note, notes, created_by, from_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, number`,
+        [s.customer_id, s.wo_id, s.tax_mode, rate, s.ag_number, s.ag_expired_ok, s.exempt_note, s.notes, req.staff.id, id])).rows[0];
+      await c.query(`INSERT INTO sale_lines(sale_id, item_id, kind, part_no, description, serial, qty, list_price, price, taxable)
+        SELECT $1, item_id, kind, part_no, description, serial, qty, list_price, price, taxable FROM sale_lines WHERE sale_id=$2 AND fee_payment_id IS NULL ORDER BY id`, [n.id, id]);
+      await recalc(c, n.id);
+      await c.query("UPDATE sales SET status='converted', converted_to=$2 WHERE id=$1", [id, n.id]);
+      return n;
+    });
+    res.json(out);
+  }));
+
+  // An expired estimate gets 90 more days (after checking prices)
+  r.post('/sales/:id/renew', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const s = await db.one(`UPDATE sales SET valid_until = ${LOCAL_DATE('now()')} + 90 WHERE id=$1 AND kind='estimate' AND status='open' RETURNING id`, [id]);
+    if (!s) throw new Bad('Only an open estimate can be renewed.');
+    res.json(await loadSale(id));
   }));
 
   // Checking out a repair: its parts and labor become a sale. Warranty-covered lines are left off.
@@ -316,6 +354,20 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     return true;
   }
 
+  // Card fee: percent of the card amount when the sale (before any fee) is over the set amount. Not on debit cards.
+  async function cardFee(c, id, amount, debit) {
+    if (debit) return null;
+    const pct = Number(await setting('card_fee_percent', 3));
+    const over = Number(await setting('card_fee_over', 500));
+    if (!(pct > 0)) return null;
+    const base = (await c.query(`SELECT s.total - COALESCE((SELECT sum(qty * price) FROM sale_lines WHERE sale_id = s.id AND fee_payment_id IS NOT NULL), 0)
+      * (CASE WHEN s.tax_mode = 'tax' THEN 1 + s.tax_rate / 100 ELSE 1 END) AS base FROM sales s WHERE id=$1`, [id])).rows[0].base;
+    if (!(base > over)) return null;
+    const fee = cents(amount * pct / 100);
+    return fee > 0 ? { amount: fee, label: `Credit card fee ${pct}% (sales over ${money0(over)})` } : null;
+  }
+  const money0 = n => '$' + Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+
   r.post('/sales/:id/payments', counter, wrap(async (req, res) => {
     const id = Number(req.params.id);
     const b = req.body || {};
@@ -324,6 +376,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     let change = 0;
     await db.tx(async c => {
       const s = await openSale(c, id);
+      if (s.kind !== 'sale') throw new Bad('Tap Make it an invoice first. Estimates and sales orders do not take payments.');
       await recalc(c, id);
       const tot = (await c.query(`SELECT total, COALESCE((SELECT sum(amount) FROM payments WHERE sale_id=$1), 0) AS paid FROM sales WHERE id=$1`, [id])).rows[0];
       const balance = cents(tot.total - tot.paid);
@@ -345,6 +398,15 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
         if (!s.customer_id) throw new Bad('Pick the customer first. A charge goes on their account.');
         if (!s.signature) throw new Bad('Have the customer sign first. A charge needs their signature.');
         p.status = 'pending';
+        const cu = (await c.query(`SELECT name, credit_limit, COALESCE((SELECT sum(p.amount) FROM payments p JOIN sales s2 ON s2.id = p.sale_id
+          WHERE s2.customer_id = $1 AND p.method = 'account' AND p.status = 'pending'), 0) AS owed FROM customers WHERE id=$1`, [s.customer_id])).rows[0];
+        if (cu.credit_limit !== null && cents(cu.owed + p.amount) > cu.credit_limit) {
+          const mgr = ['manager', 'owner'].includes(req.staff.role);
+          if (!(mgr && b.over_limit_ok)) {
+            throw new Bad(`Over their credit limit. ${cu.name} owes ${cu.owed.toFixed(2)} and the limit is ${cu.credit_limit.toFixed(2)}; this would make ${cents(cu.owed + p.amount).toFixed(2)}. Take another payment, or ask a manager.`);
+          }
+          await log(req.staff.id, 'over_credit_limit', `Sale S-${s.number}: ${cu.name} charged ${p.amount.toFixed(2)} over limit ${cu.credit_limit.toFixed(2)} (owed ${cu.owed.toFixed(2)})`);
+        }
       }
       if (method === 'finance') {
         p.lender = str(b.lender, 80);
@@ -354,9 +416,22 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
         p.ref = str(b.ref, 60);
         p.status = 'pending';
       }
-      await c.query(`INSERT INTO payments(sale_id, method, amount, tendered, check_no, ref, lender, dealer_fee, status, created_by)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-        [id, method, p.amount, p.tendered, p.check_no, p.ref, p.lender, p.dealer_fee, p.status, req.staff.id]);
+      const pay = (await c.query(`INSERT INTO payments(sale_id, method, amount, tendered, check_no, ref, lender, dealer_fee, status, created_by)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+        [id, method, p.amount, p.tendered, p.check_no, p.ref, p.lender, p.dealer_fee, p.status, req.staff.id])).rows[0];
+      // Credit card fee on a big sale: a line on the invoice, and the card is charged that much more
+      if (method === 'card') {
+        const fee = await cardFee(c, id, p.amount, !!b.debit);
+        if (fee) {
+          await c.query(`INSERT INTO sale_lines(sale_id, kind, description, qty, list_price, price, taxable, fee_payment_id)
+            VALUES ($1,'fee',$2,1,$3,$3,true,$4)`, [id, fee.label, fee.amount, pay.id]);
+          await recalc(c, id);
+          const after = (await c.query('SELECT total FROM sales WHERE id=$1', [id])).rows[0].total;
+          await c.query('UPDATE payments SET amount=$2 WHERE id=$1', [pay.id, cents(p.amount + after - tot.total)]);
+        } else if (b.debit) {
+          await c.query("UPDATE payments SET ref = trim(ref || ' debit') WHERE id=$1", [pay.id]);
+        }
+      }
       await finishIfPaid(c, id, req.staff.id);
     });
     const out = await loadSale(id);
@@ -404,7 +479,8 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
   r.post('/sales/:id/finish', counter, wrap(async (req, res) => {
     const id = Number(req.params.id);
     await db.tx(async c => {
-      await openSale(c, id);
+      const s = await openSale(c, id);
+      if (s.kind !== 'sale') throw new Bad('Tap Make it an invoice first.');
       await recalc(c, id);
       if (!(await finishIfPaid(c, id, req.staff.id))) throw new Bad('There is still money owed on this sale.');
     });
@@ -418,6 +494,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       const s = (await c.query('SELECT * FROM sales WHERE id=$1 FOR UPDATE', [p.sale_id])).rows[0];
       if (s.status !== 'open') throw new Bad('This sale is finished. A manager can void it instead.');
       await c.query('DELETE FROM payments WHERE id=$1', [p.id]);
+      await recalc(c, p.sale_id); // a card fee line goes with its payment
     });
     await log(req.staff.id, 'payment_removed', `Sale ${p.sale_id}: ${METHOD_NAMES[p.method]} ${p.amount}`);
     res.json(await loadSale(p.sale_id));
@@ -515,7 +592,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     const fl = Number(await setting('drawer_float', 200));
     const close = await db.one(`SELECT d.*, st.name AS closed_by_name, dp.deposited_on FROM day_closes d
       LEFT JOIN staff st ON st.id = d.closed_by LEFT JOIN deposits dp ON dp.id = d.deposit_id WHERE d.business_date=$1`, [date]);
-    const openCount = (await db.one("SELECT count(*)::int AS n FROM sales WHERE status='open' AND total > 0")).n;
+    const openCount = (await db.one("SELECT count(*)::int AS n FROM sales WHERE status='open' AND kind='sale' AND total > 0")).n;
     return {
       date, sales, close, open_sales: openCount, float: close ? close.float_amount : fl,
       totals: {

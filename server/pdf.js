@@ -55,8 +55,10 @@ function receipt(s, shop, signature) {
 // A sale charged to an account prints as an invoice
 function drawReceipt(doc, s, shop, signature) {
     const charged = s.payments.some(p => p.method === 'account');
-    const label = charged ? 'Invoice' : 'Receipt';
-    header(doc, shop, `${s.status === 'void' ? 'VOID · ' : ''}${label} S-${s.number}`, fmtWhen(s.paid_at || s.created_at));
+    const label = s.kind === 'estimate' ? 'Estimate' : s.kind === 'order' ? 'Sales order' : charged ? 'Invoice' : 'Receipt';
+    const pre = s.kind === 'estimate' ? 'E' : s.kind === 'order' ? 'O' : 'S';
+    header(doc, shop, `${s.status === 'void' ? 'VOID · ' : ''}${label} ${pre}-${s.number}`, fmtWhen(s.paid_at || s.created_at));
+    if (s.kind === 'estimate' && s.valid_until) { doc.font('Helvetica-Bold').fontSize(11).text(`Prices good until ${fmtDate(s.valid_until)} (90 days)`); doc.moveDown(0.4); }
     if (s.customer_id) {
       doc.font('Helvetica-Bold').fontSize(12).text(s.customer_name || '');
       doc.font('Helvetica').fontSize(11);

@@ -141,7 +141,8 @@ const agStatus = c => {
 
 const CUST_COLS = `c.id, c.name, c.company, c.email, c.address, c.contact_pref, c.notes, c.ag_number, c.ag_expires,
   c.stmt_print, c.stmt_text, c.stmt_email, c.rcpt_print, c.rcpt_text, c.rcpt_email,
-  c.ag_doc_type, (c.ag_doc IS NOT NULL) AS has_ag_doc, c.flyntlok_id, c.created_at, c.updated_at,
+  c.ag_doc_type, (c.ag_doc IS NOT NULL) AS has_ag_doc, c.flyntlok_id, c.created_at, c.updated_at, c.alert_note, c.credit_limit,
+  COALESCE((SELECT sum(p.amount) FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.customer_id = c.id AND p.method = 'account' AND p.status = 'pending'), 0) AS account_owed,
   COALESCE((SELECT json_agg(json_build_object('phone', p.phone, 'label', p.label) ORDER BY p.position)
             FROM customer_phones p WHERE p.customer_id = c.id), '[]') AS phones`;
 
@@ -163,6 +164,27 @@ r.get('/customers', wrap(async (req, res) => {
       [`%${qs}%`, digits, `${qs}%`]);
   }
   res.json(rows.map(withAg));
+}));
+
+// Counter note: pops up whenever this customer is opened
+r.put('/customers/:id/alert', auth.requireRole('counter'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const note = str((req.body || {}).alert_note, 1000);
+  const c = await db.one('UPDATE customers SET alert_note=$2, updated_at=now() WHERE id=$1 RETURNING name', [id, note]);
+  if (!c) throw new Bad('Customer not found.', 404);
+  await log(req.staff.id, 'customer_alert', `${c.name}: counter note ${note ? 'set' : 'cleared'}`);
+  res.json({ ok: true });
+}));
+// Credit limit for charging to account (blank = no limit). Manager or owner.
+r.put('/customers/:id/credit-limit', auth.requireRole('manager'), wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const raw = (req.body || {}).credit_limit;
+  const lim = raw === '' || raw === null || raw === undefined ? null : Number(raw);
+  if (lim !== null && !(lim >= 0 && lim < 1e7)) throw new Bad('Type the credit limit in dollars, like 1500. Leave it blank for no limit.');
+  const c = await db.one('UPDATE customers SET credit_limit=$2, updated_at=now() WHERE id=$1 RETURNING name', [id, lim === null ? null : Math.round(lim * 100) / 100]);
+  if (!c) throw new Bad('Customer not found.', 404);
+  await log(req.staff.id, 'credit_limit', `${c.name}: credit limit ${lim === null ? 'none' : lim.toFixed(2)}`);
+  res.json({ ok: true });
 }));
 
 r.get('/customers/:id', wrap(async (req, res) => {
@@ -668,7 +690,7 @@ r.get('/settings', wrap(async (_req, res) => {
   res.json(Object.fromEntries(rows.map(x => [x.key, x.value])));
 }));
 
-const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders', 'card_processor', 'statement_defaults', 'receipt_defaults'];
+const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders', 'card_processor', 'statement_defaults', 'receipt_defaults', 'card_fee_percent', 'card_fee_over'];
 r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
   const b = req.body || {};
   for (const key of Object.keys(b)) {
@@ -690,6 +712,8 @@ r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
     if (key === 'warranty_labor_rate' || key === 'idle_lock_minutes' || key === 'drawer_float') v = Math.max(0, Number(v) || 0);
     if (key === 'sales_tax_rate') { v = Number(v); if (!(v >= 0 && v < 20)) throw new Bad('Sales tax rate looks wrong. Type it as a percent, like 8.25.'); }
     if (key === 'card_processor') v = str(v, 40);
+    if (key === 'card_fee_percent') { v = Number(v); if (!(v >= 0 && v <= 4)) throw new Bad('Card fee must be between 0 and 4 percent.'); }
+    if (key === 'card_fee_over') v = Math.max(0, Number(v) || 0);
     if (key === 'statement_defaults' || key === 'receipt_defaults') v = { print: !!(v && v.print), text: !!(v && v.text), email: !!(v && v.email) };
     if (key === 'lenders') v = (Array.isArray(v) ? v : []).map(x => str(x, 80)).filter(Boolean);
     await db.q('INSERT INTO settings(key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify(v)]);

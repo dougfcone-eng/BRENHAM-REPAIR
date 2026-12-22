@@ -348,3 +348,16 @@ CREATE TABLE IF NOT EXISTS special_order_events (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS special_order_events_order ON special_order_events(order_id);
+
+-- ================= Estimates, sales orders, card fee, credit limit, counter note =================
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS alert_note text NOT NULL DEFAULT '';
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS credit_limit numeric(10,2);
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'sale' CHECK (kind IN ('sale','estimate','order'));
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS valid_until date;
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS from_id integer REFERENCES sales(id) ON DELETE SET NULL;
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS converted_to integer REFERENCES sales(id) ON DELETE SET NULL;
+ALTER TABLE sales DROP CONSTRAINT IF EXISTS sales_status_check;
+ALTER TABLE sales ADD CONSTRAINT sales_status_check CHECK (status IN ('open','paid','void','converted'));
+CREATE INDEX IF NOT EXISTS sales_kind ON sales(kind, status);
+-- The 3% card fee line belongs to the card payment that caused it
+ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS fee_payment_id integer REFERENCES payments(id) ON DELETE CASCADE;

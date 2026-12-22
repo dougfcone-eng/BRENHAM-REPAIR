@@ -6,28 +6,47 @@ const PAY = {
   cash: ['Cash', 'c-g'], check: ['Check', 'c-b'], card: ['Card', 'c-p'], account: ['Charge to account', 'c-o'],
   ach: ['ACH / bank transfer', 'c-n'], finance: ['Lender financing', 'c-y']
 };
-const SALE_ST = { open: ['Not finished', 'c-o'], paid: ['Paid', 'c-g'], void: ['Voided', 'c-n'] };
+const SALE_ST = { open: ['Not finished', 'c-o'], paid: ['Paid', 'c-g'], void: ['Voided', 'c-n'], converted: ['Made into invoice', 'c-n'] };
+// Estimates and sales orders live on the same screen as a sale until Make it an invoice
+const DOCK = { sale: ['Sale', 'S'], estimate: ['Estimate', 'E'], order: ['Sales order', 'O'] };
+const docStatus = s => s.kind === 'sale' || s.status !== 'open' ? SALE_ST[s.status]
+  : s.kind === 'estimate' ? (s.expired ? ['Estimate expired', 'c-r'] : ['Estimate · good until ' + fmtDate(s.valid_until), 'c-y']) : ['Sales order', 'c-b'];
+const r2 = n => Math.round(n * 100) / 100;
+// Card fee preview, worked out the same way as the server
+function cardFeeCalc(s, amt, debit) {
+  const pct = Number(app.settings.card_fee_percent ?? 3), over = Number(app.settings.card_fee_over ?? 500);
+  const rate = Number(s.tax_rate), taxed = s.tax_mode === 'tax';
+  const feeLines = s.lines.filter(l => l.fee_payment_id).reduce((t, l) => t + l.qty * l.price, 0);
+  const base = s.total - feeLines * (taxed ? 1 + rate / 100 : 1);
+  if (debit || !(pct > 0) || !(base > over) || !(amt > 0)) return { fee: 0, run: amt, pct, over, applies: base > over && pct > 0 };
+  const fee = r2(amt * pct / 100);
+  const taxUp = taxed ? r2(r2((s.taxable_sub + fee) * rate / 100) - s.tax) : 0;
+  return { fee, taxUp, run: r2(amt + fee + taxUp), pct, over, applies: true };
+}
 const TAXM = { tax: ['Charge sales tax', 'c-b'], ag: ['Ag/Timber: no tax', 'c-g'], exempt: ['Other exemption: no tax', 'c-p'] };
 const ITEM_KIND = { equipment: 'Equipment (mower, saw…)', part: 'Part', accessory: 'Accessory', service: 'Service' };
 const LINE_KIND = { equipment: 'Equipment', part: 'Part', accessory: 'Accessory', service: 'Service', labor: 'Labor', fee: 'Fee' };
-const saleNo = s => 'S-' + s.number;
+const saleNo = s => (DOCK[s.kind || 'sale'][1]) + '-' + s.number;
 // The card machine the shop uses (Settings, Shop)
 const cardCo = () => esc(app.settings.card_processor || 'card');
 
 function salesNav(active) {
-  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory']];
-  return `<div class="bar"><h2>Sales</h2><button class="pri" data-act="newsale" style="min-height:52px;font-size:18px">+ New sale</button></div>
+  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/sales/quotes', 'Estimates & orders'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory']];
+  return `<div class="bar"><h2>Sales</h2><button class="pri" data-act="newsale" style="min-height:52px;font-size:18px">+ New sale</button>
+      <button data-act="newsale" data-kind="estimate" class="c-y" style="min-height:52px">+ New estimate</button><button data-act="newsale" data-kind="order" class="c-b" style="min-height:52px">+ New sales order</button></div>
     <nav class="subnav" aria-label="Sales">${tabs.map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
 }
 
-const saleRow = s => `<a class="${SALE_ST[s.status][1]}" href="#/sale/${s.id}"><b>${saleNo(s)} · ${esc(s.customer_name || 'Walk-in')}${s.wo_tag != null ? ` · repair tag ${s.wo_tag}` : ''}</b>
-  <span>${money(s.total)}${s.status === 'open' && s.paid ? ` · ${money(s.total - s.paid)} still owed` : ''} · ${fmtWhen(s.paid_at || s.created_at)}${s.created_by_name ? ' · ' + esc(s.created_by_name) : ''}</span>${pill(SALE_ST[s.status])}</a>`;
+const saleRow = s => `<a class="${docStatus(s)[1]}" href="#/sale/${s.id}"><b>${s.kind && s.kind !== 'sale' ? DOCK[s.kind][0] + ' ' : ''}${saleNo(s)} · ${esc(s.customer_name || 'Walk-in')}${s.wo_tag != null ? ` · repair tag ${s.wo_tag}` : ''}</b>
+  <span>${money(s.total)}${s.status === 'open' && s.paid ? ` · ${money(s.total - s.paid)} still owed` : ''} · ${fmtWhen(s.paid_at || s.created_at)}${s.created_by_name ? ' · ' + esc(s.created_by_name) : ''}</span>${pill(docStatus(s))}</a>`;
 
 // ---------- Sales list ----------
 
 async function pageSales(which) {
   if (!isCounter()) { location.hash = '#/'; return; }
   loading('#/sales');
+  if (which === 'quotes') return pageQuotes();
+  if (which === 'pick') return pagePickForQuote();
   const open = which === 'open';
   const list = await GET('/sales?which=' + (open ? 'open' : 'today'));
   const unfinished = list.filter(s => s.status === 'open');
@@ -43,6 +62,27 @@ async function pageSales(which) {
       <div class="acts" style="justify-content:flex-start"><a class="btnlink" href="#/day">Close the day</a></div>`}`);
 }
 
+// New estimate or sales order: pick the customer first
+function pagePickForQuote() {
+  const kind = app.cache.pickKind || 'estimate';
+  frame('#/sales', `${salesNav('#/sales/quotes')}<div class="panel"><h3>New ${DOCK[kind][0].toLowerCase()}: who is it for?</h3>
+    <label>Phone number or name<input id="qcs" data-act-input="quotecust" autocomplete="off" placeholder="Start typing…"></label><div id="qcresults" class="pick"></div>
+    <p class="hint">New customer? <a href="#/customer/new">Add them</a> first.</p></div>`);
+  $('#qcs').focus();
+}
+document.addEventListener('input', e => {
+  if (e.target.dataset.actInput === 'quotecust') customerSearch(e.target, '#qcresults', c => `<button class="sm pri" data-act="newsale" data-kind="${app.cache.pickKind || 'estimate'}" data-cust="${c.id}">Pick</button>`);
+});
+
+async function pageQuotes() {
+  const list = await GET('/sales?which=quotes');
+  const est = list.filter(s => s.kind === 'estimate'), ord = list.filter(s => s.kind === 'order');
+  frame('#/sales', `${salesNav('#/sales/quotes')}
+    <p class="hint">Open one and tap <b>Make it an invoice</b> when the customer says yes, or when the order is ready. Estimates are good for 90 days.</p>
+    <h3>Sales orders · ${ord.length}</h3><div class="list" style="margin:8px 0 18px">${ord.map(saleRow).join('') || '<p class="empty">None open.</p>'}</div>
+    <h3>Estimates · ${est.length}</h3><div class="list" style="margin-top:8px">${est.map(saleRow).join('') || '<p class="empty">None open.</p>'}</div>`);
+}
+
 // ---------- One sale ----------
 
 async function pageSale(id) {
@@ -56,7 +96,10 @@ async function pageSale(id) {
 function renderSale(s, payWith) {
   app.cache.sale = s;
   const open = s.status === 'open';
-  const st = SALE_ST[s.status];
+  const quote = s.kind !== 'sale';
+  const docName = DOCK[s.kind][0], docLow = docName.toLowerCase();
+  const st = docStatus(s);
+  if (s.customer_id && s.customer_alert) setTimeout(() => custAlert({ id: s.customer_id, name: s.customer_name, alert_note: s.customer_alert }), 0);
   const rate = Number(s.tax_rate);
   const lines = s.lines.map(l => {
     const off = l.list_price > l.price;
@@ -72,10 +115,19 @@ function renderSale(s, payWith) {
   const taxBtn = (m, extra = '') => `<button class="${TAXM[m][1]}" data-act="taxmode" data-m="${m}" aria-pressed="${s.tax_mode === m}" ${open ? '' : 'disabled'} ${extra}>${TAXM[m][0]}${m === 'tax' ? ` ${rate}%` : ''}</button>`;
   const discount = s.lines.reduce((t, l) => t + Math.max(0, l.list_price - l.price) * l.qty, 0);
 
-  frame('#/sales', `<div class="bar"><h2>Sale ${saleNo(s)}</h2>${pill(st)}
+  frame('#/sales', `<div class="bar"><h2>${docName} ${saleNo(s)}</h2>${pill(st)}
       ${s.wo_id ? `<a class="btnlink" href="#/repair/${s.wo_id}">Repair tag ${s.wo_tag}</a>` : ''}
       <a class="btnlink" href="#/sales">All sales</a></div>
     ${s.status === 'void' ? `<div class="warn c-n"><b>Voided</b> ${fmtWhen(s.voided_at)}: ${esc(s.void_reason)}</div>` : ''}
+    ${s.status === 'converted' ? `<div class="warn c-g" style="font-size:18px">This ${docLow} was made into an invoice. <a class="btnlink" href="#/sale/${s.converted_to}">Open the invoice</a></div>` : ''}
+    ${s.from_id ? `<p class="hint" style="margin-top:-6px">Made from <a href="#/sale/${s.from_id}">an estimate or sales order</a>.</p>` : ''}
+    ${quote && open ? `<div class="panel convert ${s.expired ? 'c-r' : s.kind === 'estimate' ? 'c-y' : 'c-b'}">
+      ${s.kind === 'estimate' ? (s.expired ? `<p style="margin:0 0 8px"><b>This estimate expired ${fmtDate(s.valid_until)}.</b> Check the prices, then renew it for 90 more days.</p>`
+        : `<p style="margin:0 0 8px">Estimate prices are good until <b>${fmtDate(s.valid_until)}</b> (90 days).</p>`)
+        : '<p style="margin:0 0 8px">A sales order holds what the customer is buying. Make it an invoice when it\'s ready to pay for or pick up.</p>'}
+      <div class="acts" style="justify-content:flex-start;margin:0">
+        ${s.expired ? '<button class="pri" data-act="quoterenew">Renew 90 days</button>' : `<button class="pri big-btn" data-act="quoteconvert">Make it an invoice</button>`}
+        <button data-act="printreceipt">Print ${docLow}</button><button data-act="sendreceipt">Email or text ${docLow}</button></div></div>` : ''}
     ${s.status === 'paid' ? (() => {
       // Their choice comes first and in color; walk-ins get both
       const wantPrint = !s.customer_id || s.rcpt_print, wantSend = !s.customer_id || s.rcpt_text || s.rcpt_email;
@@ -121,9 +173,9 @@ function renderSale(s, payWith) {
           <dt>Sales tax${s.tax_mode === 'tax' ? ` (${rate}% of ${money(s.taxable_sub)})` : ''}</dt><dd>${money(s.tax)}</dd>
           <dt class="tt">Total</dt><dd class="tt">${money(s.total)}</dd>
           ${s.paid ? `<dt>Paid so far</dt><dd>${money(s.paid)}</dd>` : ''}</dl>
-        ${open ? `<div class="due ${s.balance > 0 ? 'c-o' : 'c-g'}">${s.balance > 0 ? `Still owed <b>${money(s.balance)}</b>` : 'Nothing owed'}</div>` : ''}
+        ${open && !quote ? `<div class="due ${s.balance > 0 ? 'c-o' : 'c-g'}">${s.balance > 0 ? `Still owed <b>${money(s.balance)}</b>` : 'Nothing owed'}</div>` : ''}
       </div>
-      ${open ? `<div class="panel" style="margin-top:16px"><h3>4. Payment</h3>
+      ${open && !quote ? `<div class="panel" style="margin-top:16px"><h3>4. Payment</h3>
         ${s.balance > 0 ? `<div class="paybtns">${['cash', 'check', 'card', 'account'].map(m => `<button class="${PAY[m][1]}" data-act="paywith" data-m="${m}" aria-pressed="${payWith === m}">${PAY[m][0]}</button>`).join('')}</div>
           <p class="hint" style="margin-top:8px">Other: <button class="sm" data-act="paywith" data-m="finance">Lender financing (Sheffield…)</button> <button class="sm" data-act="paywith" data-m="ach">ACH / bank transfer</button></p>
           <div id="payform">${payWith ? payForm(payWith, s) : ''}</div>`
@@ -136,8 +188,8 @@ function renderSale(s, payWith) {
         ${s.signed ? `<img class="sigimg" src="/api/sales/${s.id}/signature?t=${Date.parse(s.signed_at)}" alt="Signature"><p class="hint">Signed by <b>${esc(s.signed_name)}</b> · ${fmtWhen(s.signed_at)}</p>` : '<p class="hint" style="margin-top:0">Needed to charge to their account. Optional for other sales.</p>'}
         ${s.status !== 'void' ? `<div id="sigpad"></div><button data-act="signstart" id="signbtn">${s.signed ? 'Sign again' : 'Get signature'}</button>` : ''}
       </div>
-      <div class="acts">${s.status !== 'void' ? '<button data-act="printreceipt">Print receipt</button><button data-act="sendreceipt">Email or text (PDF)</button>' : ''}
-        ${open || (s.status === 'paid' && isMgr()) ? '<button data-act="salevoid">Void sale</button>' : ''}</div>
+      <div class="acts">${s.status !== 'void' ? `<button data-act="printreceipt">Print ${quote ? docLow : s.payments.some(p => p.method === 'account') ? 'invoice' : 'receipt'}</button><button data-act="sendreceipt">Email or text (PDF)</button>` : ''}
+        ${open || (s.status === 'paid' && isMgr()) ? `<button data-act="salevoid">Void ${quote ? docLow : 'sale'}</button>` : ''}</div>
     </div></div>`);
 }
 
@@ -148,10 +200,24 @@ function payForm(m, s) {
   const forms = {
     cash: `${amt('Cash handed to you ($)')}<p class="hint">If they hand you more, the app shows the change to give back.</p>`,
     check: `<div class="row">${amt('Check amount ($)')}<label>Check number<input name="check_no" inputmode="numeric"></label></div>`,
-    card: `<div class="warn c-p"><b>First run the card on the ${cardCo()} machine.</b> When it's approved, record it here. Never type the card number.</div>
-      <div class="row">${amt('Amount charged ($)')}<label>${cardCo()} approval or receipt # (optional)<input name="ref" autocomplete="off"></label></div>`,
+    card: (() => {
+      const fc = cardFeeCalc(s, s.balance, false);
+      return `<div class="row">${amt('Amount of the sale to pay by card ($)').replace('name="amount"', 'name="amount" data-act-input="cardfee"')}
+        <label>${cardCo()} approval or receipt # (optional)<input name="ref" autocomplete="off"></label></div>
+      ${fc.applies ? `<label class="chk"><input type="checkbox" name="debit" data-act-change="cardfee"> Debit card (no card fee)</label>` : ''}
+      <div id="cardrun" class="warn c-p">${cardRunHtml(fc)}</div>
+      <p class="hint">Never type the card number.</p>`;
+    })(),
     account: `<div class="warn c-o"><b>No money today.</b> The ${money(s.balance)} goes on ${esc(s.customer_name || 'the customer')}'s account to pay later.
       ${s.customer_id ? '' : '<br><b>Pick the customer first.</b>'}${s.signed ? '' : '<br><b>The customer needs to sign below first.</b>'}</div>
+      ${s.customer_id ? (() => {
+        const lim = s.customer_credit_limit, after = r2(s.customer_owed + s.balance);
+        if (lim === null) return `<p class="hint">Owes ${money(s.customer_owed)} on account now. No credit limit set.</p>`;
+        const over = after > lim;
+        return `<div class="warn ${over ? 'c-r' : 'c-g'}">Owes ${money(s.customer_owed)} now · credit limit <b>${money(lim)}</b> · after this charge <b>${money(after)}</b>
+          ${over ? `<br><b>This is over their credit limit.</b> Take another payment${isMgr() ? ', or tick below to allow it' : ', or ask a manager'}.` : ''}</div>
+          ${over && isMgr() ? '<label class="chk"><input type="checkbox" name="over_limit_ok"> Manager: allow this charge over the limit (noted in the log)</label>' : ''}`;
+      })() : ''}
       <input type="hidden" name="amount" value="${bal}">`,
     finance: `<div class="row"><label>Lender<select name="lender" required>${lenders.map(l => `<option>${esc(l)}</option>`).join('')}<option value="">Other (type below)</option></select></label>
         <label>Other lender<input name="lender_other"></label></div>
@@ -161,6 +227,12 @@ function payForm(m, s) {
   };
   return `<form data-form="pay" data-m="${m}" class="payform ${PAY[m][1]}"><h4>${PAY[m][0]}</h4>${forms[m]}
     <p class="err" id="payerr"></p><button class="pri" style="min-height:54px;font-size:18px">${m === 'account' ? 'Charge to account' : 'Record ' + PAY[m][0].toLowerCase()}</button></form>`;
+}
+
+function cardRunHtml(fc) {
+  if (!fc.fee) return `<b>Run ${money(fc.run)} on the ${cardCo()} machine.</b> When it's approved, tap Record card.${fc.applies ? '' : ` <small>(No card fee: the sale is ${money(fc.over)} or less.)</small>`}`;
+  return `Card fee ${fc.pct}% (sales over ${money(fc.over)}): <b>${money(fc.fee)}</b>${fc.taxUp ? ` + ${money(fc.taxUp)} tax on the fee` : ''}<br>
+    <b style="font-size:20px">Run ${money(fc.run)} on the ${cardCo()} machine.</b> The fee goes on the invoice as its own line.`;
 }
 
 // Signature pad: finger, stylus or mouse
@@ -421,8 +493,9 @@ async function customerSalesPanel(c) {
     if (!document.contains(box)) return;
     const acct = owed.filter(p => p.method === 'account');
     box.innerHTML = `${acct.length ? `<div class="warn c-o"><b>Owes ${money(acct.reduce((t, p) => t + p.amount, 0))} on account</b> (${acct.length} charge${acct.length === 1 ? '' : 's'}). <a href="#/owed">See charges</a></div>` : ''}
-      <div class="panel" style="margin-top:16px"><h3>Purchases</h3>${sales.length ? `<div class="list">${sales.map(saleRow).join('')}</div>` : '<p class="empty">No sales yet.</p>'}
-      <div class="acts" style="justify-content:flex-start"><button data-act="newsale" data-cust="${c.id}">+ New sale for ${esc(c.name)}</button></div></div>`;
+      <div class="panel" style="margin-top:16px"><h3>Purchases, estimates and sales orders</h3>${sales.length ? `<div class="list">${sales.map(saleRow).join('')}</div>` : '<p class="empty">No sales yet.</p>'}
+      <div class="acts" style="justify-content:flex-start"><button data-act="newsale" data-cust="${c.id}">+ New sale for ${esc(c.name)}</button>
+        <button class="c-y" data-act="newsale" data-kind="estimate" data-cust="${c.id}">+ Estimate</button><button class="c-b" data-act="newsale" data-kind="order" data-cust="${c.id}">+ Sales order</button></div></div>`;
   } catch (e) { oops(e); }
 }
 
@@ -435,8 +508,15 @@ const saveSale = async (fn, keepPay) => {
 Object.assign(ACT, {
   noop: () => {},
   newsale: async d => {
-    try { const s = await POST('/sales', { customer_id: d.cust ? Number(d.cust) : null }); location.hash = '#/sale/' + s.id; } catch (e) { oops(e); }
+    if (d.kind && !d.cust) { app.cache.pickKind = d.kind; location.hash = '#/sales/pick'; return; }
+    try { const s = await POST('/sales', { customer_id: d.cust ? Number(d.cust) : null, kind: d.kind }); location.hash = '#/sale/' + s.id; } catch (e) { oops(e); }
   },
+  quoteconvert: async () => {
+    const s = app.cache.sale;
+    if (!confirm(`Make ${DOCK[s.kind][0].toLowerCase()} ${saleNo(s)} into an invoice now?`)) return;
+    try { const n = await POST(`/sales/${s.id}/convert`); toast(`Invoice S-${n.number} ready to pay`); location.hash = '#/sale/' + n.id; } catch (e) { oops(e); }
+  },
+  quoterenew: () => saveSale(() => POST(`/sales/${app.cache.sale.id}/renew`)),
   checkout: async () => {
     const w = app.cache.wo;
     try { const s = await POST(`/work-orders/${w.id}/checkout`); location.hash = '#/sale/' + s.id; } catch (e) { oops(e); }
@@ -557,6 +637,10 @@ let itemT;
 document.addEventListener('input', e => {
   const t = e.target.dataset.actInput;
   if (t === 'salecustsearch') customerSearch(e.target, '#scresults', c => `<button class="sm pri" data-act="salecust" data-id="${c.id}">Pick</button>`);
+  if (t === 'cardfee') {
+    const f = e.target.form;
+    if (f && $('#cardrun')) $('#cardrun').innerHTML = cardRunHtml(cardFeeCalc(app.cache.sale, Number(f.amount.value) || 0, !!(f.debit && f.debit.checked)));
+  }
   if (t === 'itemfind') {
     clearTimeout(itemT);
     const qv = e.target.value.trim();
@@ -600,6 +684,10 @@ document.addEventListener('keydown', async e => {
 document.addEventListener('change', e => {
   const t = e.target.dataset.actChange;
   const id = e.target.dataset.id;
+  if (t === 'cardfee') {
+    const f = e.target.form;
+    $('#cardrun').innerHTML = cardRunHtml(cardFeeCalc(app.cache.sale, Number(f.amount.value) || 0, f.debit.checked));
+  }
   if (t === 'lineqty') saveSale(() => PATCH('/sale-lines/' + id, { qty: e.target.value }));
   if (t === 'lineprice') saveSale(() => PATCH('/sale-lines/' + id, { price: e.target.value }));
   if (t === 'lineserial') saveSale(() => PATCH('/sale-lines/' + id, { serial: e.target.value }));

@@ -105,3 +105,15 @@ body.practice header{background:#3a2412}
 .ordstats a.hot{border:2px solid var(--cr)}.ordstats a.hot b{color:var(--cr)}
 .notify{border:3px solid var(--ck)}
 .notify .paybtns button small{display:block;font:500 14px Inter,sans-serif;margin-top:4px;color:var(--mut)}
+
+/* Counter note pop-up */
+.alertpop{position:fixed;inset:0;background:rgba(20,20,20,.55);display:grid;place-items:center;z-index:1000;padding:16px}
+.alertbox{background:var(--cyt);border:4px solid var(--cy);border-radius:18px;padding:22px 24px;max-width:560px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.alertbox h2{margin:0 0 10px;font-size:24px}
+.alerttext{font-size:22px;line-height:1.4;white-space:pre-wrap;background:var(--card);border-radius:10px;padding:14px 16px;margin-bottom:16px;color:var(--ink)}
+.alerttext.sm{font-size:17px;margin-bottom:0;border-left:6px solid var(--cy)}
+.alertpanel{border-left:6px solid var(--cy)}
+/* Estimate / sales order convert panel */
+.convert{background:var(--ct);border:2px solid var(--c);margin-bottom:16px}
+.convert .big-btn{min-height:60px;font-size:20px;padding:0 26px}
+.card[data-hit]{outline:4px solid var(--ink);outline-offset:2px}

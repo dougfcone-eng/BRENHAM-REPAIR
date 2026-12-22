@@ -228,6 +228,43 @@ async function route(keep) {
 }
 window.addEventListener('hashchange', route);
 
+// ---------- Counter note pop-up ----------
+// Shows the customer's counter note in the middle of the screen, once per screen.
+function custAlert(c) {
+  if (!c || !c.alert_note) return;
+  app.alertSeen = app.alertSeen || {};
+  const key = c.id + '@' + location.hash;
+  if (app.alertSeen[key]) return;
+  app.alertSeen[key] = true;
+  document.querySelector('.alertpop')?.remove();
+  const el = document.createElement('div');
+  el.className = 'alertpop';
+  el.innerHTML = `<div class="alertbox" role="alertdialog" aria-modal="true" aria-labelledby="alerth">
+    <h2 id="alerth">Note about ${esc(c.name)}</h2><div class="alerttext">${esc(c.alert_note)}</div>
+    <button class="pri" data-act="alertclose" style="min-height:58px;font-size:20px;width:100%">OK, got it</button></div>`;
+  document.body.append(el);
+  el.querySelector('button').focus();
+}
+
+// Customer page: the counter note and the charge account limit
+function custTopPanels(c) {
+  const room = c.credit_limit !== null ? c.credit_limit - c.account_owed : null;
+  return `<div class="panel alertpanel"><h3>Note for the counter</h3>
+      <p class="hint" style="margin-top:-6px">Pops up in the middle of the screen whenever this customer is opened.</p>
+      ${c.alert_note ? `<div class="alerttext sm">${esc(c.alert_note)}</div>` : '<p class="empty">No note.</p>'}
+      ${isCounter() ? `<details style="margin-top:8px"${c.alert_note ? '' : ' open'}><summary>${c.alert_note ? 'Change the note' : 'Add a note'}</summary>
+        <form data-form="custalert" style="margin-top:6px"><textarea name="alert_note" rows="3" placeholder="e.g. Always call before doing work over $200. Pays by check. Prefers Tom.">${esc(c.alert_note)}</textarea>
+        <div class="acts" style="justify-content:flex-start"><button class="pri">Save note</button>${c.alert_note ? '<button type="button" data-act="custalertclear">Remove note</button>' : ''}</div></form></details>` : ''}
+    </div>
+    <div class="panel" style="margin-top:16px"><h3>Charge account</h3>
+      <dl class="sum"><dt>Owes on account</dt><dd><b>${money(c.account_owed)}</b></dd>
+        <dt>Credit limit</dt><dd>${c.credit_limit !== null ? `<b>${money(c.credit_limit)}</b>` : 'No limit set'}</dd>
+        ${room !== null ? `<dt>Room left</dt><dd><b style="color:${room <= 0 ? 'var(--cr)' : 'var(--cg)'}">${money(Math.max(0, room))}</b>${room < 0 ? ` (over by ${money(-room)})` : ''}</dd>` : ''}</dl>
+      ${isMgr() ? `<form data-form="custlimit" class="row" style="margin-top:8px;align-items:end"><label>Credit limit ($)<input name="credit_limit" inputmode="decimal" value="${c.credit_limit ?? ''}" placeholder="Blank = no limit"></label><button>Save limit</button></form>`
+        : '<p class="hint">Only a manager can change the credit limit.</p>'}
+    </div>`;
+}
+
 // ---------- Home ----------
 
 async function pageHome() {
@@ -289,6 +326,7 @@ async function pageCustomerBoard(id) {
   const [c, wos, ords] = await Promise.all([GET('/customers/' + id), GET('/work-orders'), GET('/orders?which=customer&customer_id=' + id)]);
   const mine = wos.filter(w => w.customer_id === id);
   const myOrders = ords.filter(o => ['ordered', 'arrived'].includes(o.status));
+  setTimeout(() => custAlert(c), 0);
   const done = c.repairs.filter(w => ['picked_up', 'cancelled'].includes(w.status));
   frame('#/repairs', `<div class="bar"><h2>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</h2>${pill(CONTACT[c.contact_pref])}${c.ag_status && AG[c.ag_status] ? pill(AG[c.ag_status]) : ''}
       <a class="btnlink" href="#/customer/${c.id}">Customer page</a><a class="btnlink" href="#/checkin/${c.id}" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in another</a></div>
@@ -396,6 +434,7 @@ async function pageCheckin(customerId) {
   let c = null;
   if (customerId) c = await GET('/customers/' + customerId);
   app.cache.checkin = { c };
+  setTimeout(() => custAlert(c), 0);
   const techs = app.staff.filter(s => s.active !== false);
   frame('#/checkin', `<div class="bar"><h2>Check in a repair</h2></div>
     <form class="form" data-form="checkin">
@@ -467,12 +506,12 @@ async function findRepairs(qv, go) {
     const row = w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`;
     const closedHtml = closedList.length ? `<details style="margin-top:6px"><summary>Show ${closedList.length} picked up before</summary><div class="list" style="margin-top:6px">${closedList.map(row).join('')}</div></details>` : '';
     let repairsHtml;
-    if (owners.length === 1 && !tagHit) {
+    if (owners.length === 1) {
       // Everything in the shop is one customer's: show their board
       const w0 = open[0];
       repairsHtml = `<div class="bar" style="margin:4px 0 8px"><h3 style="margin:0 auto 0 0;font-size:20px">${esc(w0.customer_name)} · ${open.length} in the shop</h3>
           <a class="btnlink" href="#/customer/${w0.customer_id}">Customer page</a><a class="btnlink" href="#/checkin/${w0.customer_id}">+ Check in another</a></div>
-        ${boardHtml(open)}${closedHtml}`;
+        ${boardHtml(open).replace(tagHit ? `href="#/repair/${tagHit.id}"` : '\u0000', `href="#/repair/${tagHit && tagHit.id}" data-hit="1"`)}${closedHtml}`;
     } else {
       repairsHtml = list.length
         ? `<p class="hint" style="margin:0"><b>In the shop:</b> ${open.length}</p><div class="list">${open.map(row).join('') || '<p class="empty">Nothing in the shop for this search.</p>'}</div>${closedHtml}`
@@ -483,7 +522,8 @@ async function findRepairs(qv, go) {
       ? `<p class="hint" style="margin:10px 0 0"><b>Customers:</b> ${custs.length}${custs.length === 50 ? '+' : ''} found</p>` +
         custs.slice(0, 8).map(c => `<a class="${CONTACT[c.contact_pref][1]}" href="#/customer/${c.id}"><b>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</b><span>${esc(c.phones.map(x => fmtPhone(x.phone)).join(' · '))}</span>${c.ag_status === 'expired' ? pill(AG.expired) : ''}<span class="btnlink" data-href="#/checkin/${c.id}" style="min-height:36px">Check in a repair</span></a>`).join('')
       : `<p class="empty">No customers found either. New customer? <a href="#/customer/new">Add them</a>.</p>`;
-    out.innerHTML = repairsHtml + `<div class="list" style="margin-top:10px">${custHtml}</div>`;
+    // Repairs found and no customer match: no need for the 'add a customer' line
+    out.innerHTML = repairsHtml + (list.length && !custs.length ? '' : `<div class="list" style="margin-top:10px">${custHtml}</div>`);
   } catch (e) { oops(e); }
 }
 function customerSearch(input, targetSel, linkFn) {
@@ -522,7 +562,8 @@ async function pageCustomer(id) {
       ${isCounter() ? `<a class="btnlink" href="#/customer/${c.id}/edit">Edit</a>` : ''}<a class="btnlink" href="#/checkin/${c.id}" style="background:var(--y);color:#fff;border-color:var(--y)">Check in a repair</a></div>
     ${agWarn(c)}
     <div class="grid2"><div>
-      <div class="panel"><h3>Contact</h3>
+      ${custTopPanels(c)}
+      <div class="panel" style="margin-top:16px"><h3>Contact</h3>
         <dl class="sum">${c.phones.map((p, i) => `<dt>${esc(p.label)}${i === 0 ? ' (account #)' : ''}</dt><dd><a href="tel:${p.phone}">${fmtPhone(p.phone)}</a></dd>`).join('')}
         ${c.company ? `<dt>Company</dt><dd>${esc(c.company)}</dd>` : ''}${c.email ? `<dt>Email</dt><dd>${esc(c.email)}</dd>` : ''}${c.address ? `<dt>Address</dt><dd>${esc(c.address)}</dd>` : ''}</dl>
         <p style="margin:8px 0 0">Receipts and invoices: ${rcptPills(c)}</p>
@@ -556,6 +597,7 @@ async function pageCustomer(id) {
       ${c.claims.length ? `<div class="panel" style="margin-top:16px"><h3>Warranty claims</h3><div class="list">${c.claims.map(k => `<a class="${CLAIM[k.status][1]}" href="#/claim/${k.id}"><b>W-${k.number} · ${esc(k.brand)} ${esc(k.model)}</b>${pill(CLAIM[k.status])}</a>`).join('')}</div></div>` : ''}
     </div></div>`);
   customerSalesPanel(c);
+  custAlert(c);
   customerOrdersPanel(c);
 }
 
@@ -726,6 +768,9 @@ async function pageSettings(tab) {
         <div class="row"><label>Sales tax rate (%)<input name="taxrate" inputmode="decimal" value="${S.sales_tax_rate ?? 8.25}"></label>
           <label>Cash kept in the drawer ($)<input name="float" inputmode="decimal" value="${S.drawer_float ?? 200}"></label>
           <label>Card machine company<input name="cardco" value="${esc(S.card_processor ?? 'Gravity')}"></label></div>
+        <div class="row"><label>Credit card fee (%)<input name="cardfee" inputmode="decimal" value="${S.card_fee_percent ?? 3}"></label>
+          <label>Add the fee when the sale is over ($)<input name="cardover" inputmode="decimal" value="${S.card_fee_over ?? 500}"></label></div>
+        <p class="hint">The fee shows as its own line on the invoice. It is never added for debit cards. Set the fee to 0 to turn it off.</p>
         <label>New customers get receipts and invoices by</label>
         <div style="margin:6px 0 10px">${checkRow(RCPT, 'rd_', S.receipt_defaults || { print: true })}</div>
         <label>New customers' statements go out by</label>
@@ -1019,7 +1064,7 @@ const FORM = {
       app.settings = await PUT('/settings', {
         tags: { min: Number(f.tmin), max: Number(f.tmax) }, report_emails: f.emails.split(/[\s,;]+/).filter(Boolean),
         idle_lock_minutes: Number(f.idle), warranty_labor_rate: Number(f.rate),
-        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), card_processor: f.cardco, statement_defaults: { print: !!f.sd_print, text: !!f.sd_text, email: !!f.sd_email }, receipt_defaults: { print: !!f.rd_print, text: !!f.rd_text, email: !!f.rd_email }, lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
+        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), card_processor: f.cardco, card_fee_percent: Number(f.cardfee), card_fee_over: Number(f.cardover), statement_defaults: { print: !!f.sd_print, text: !!f.sd_text, email: !!f.sd_email }, receipt_defaults: { print: !!f.rd_print, text: !!f.rd_text, email: !!f.rd_email }, lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
       });
       startIdle(); toast('Settings saved');
     } catch (e) { $('#err').textContent = e.message; }
@@ -1124,3 +1169,16 @@ setOnline();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 boot();
+
+// Counter note and credit limit
+ACT.alertclose = () => document.querySelector('.alertpop')?.remove();
+document.addEventListener('keydown', e => { if (e.key === 'Escape') ACT.alertclose(); });
+window.addEventListener('hashchange', () => ACT.alertclose());
+Object.assign(FORM, {
+  custalert: async f => { try { await api('PUT', `/customers/${app.cache.cust.id}/alert`, f); toast('Note saved'); refresh(); } catch (e) { oops(e); } },
+  custlimit: async f => { try { await api('PUT', `/customers/${app.cache.cust.id}/credit-limit`, f); toast('Credit limit saved'); refresh(); } catch (e) { oops(e); } }
+});
+ACT.custalertclear = async () => {
+  if (!confirm('Remove the counter note?')) return;
+  try { await api('PUT', `/customers/${app.cache.cust.id}/alert`, { alert_note: '' }); refresh(); } catch (e) { oops(e); }
+};

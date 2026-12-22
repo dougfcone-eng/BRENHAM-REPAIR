@@ -61,6 +61,7 @@ async function pageOrderNew(custId, woId) {
   loading('#/repairs');
   const c = custId ? await GET('/customers/' + custId) : null;
   app.cache.ordNew = { c, woId: woId || null };
+  setTimeout(() => custAlert(c), 0);
   const openRepairs = c ? c.repairs.filter(w => !['picked_up', 'cancelled'].includes(w.status)) : [];
   frame('#/repairs', `<div class="bar"><h2>New special order</h2></div>
     <form class="form" data-form="ordnew">
@@ -70,6 +71,9 @@ async function pageOrderNew(custId, woId) {
              <p class="hint">Not found? <a href="#/customer/new">Add a new customer</a> first.</p>`}
       </fieldset>
       ${c ? `<fieldset><legend>2. The part</legend>
+        <label>Scan a barcode, or type a part number or name<input id="oitemq" data-act-input="orditem" autocomplete="off" placeholder="Part #, barcode or name" enterkeyhint="search"></label>
+        <div id="oitemresults" class="pick"></div>
+        <p class="hint" style="margin-top:4px">Pick it from the list to fill in the part, or type it below if it's not in the list.</p>
         <div class="row"><label>What part?<input name="description" required placeholder="e.g. Deck belt for 60 in Lazer Z"></label><label>Part number<input name="part_no" autocapitalize="characters"></label></div>
         <div class="row"><label>Qty<input name="qty" inputmode="decimal" value="1"></label><label>Price each ($)<input name="price" inputmode="decimal" placeholder="0.00"></label>
           <label>Ordered from<input name="supplier" list="suppliers" placeholder="Supplier"></label><label>Expected<input type="date" name="expected_on" min="${today()}"></label></div>
@@ -79,7 +83,7 @@ async function pageOrderNew(custId, woId) {
       </fieldset>
       <p class="err" id="err"></p><button class="pri" style="min-height:58px;font-size:18px;background:var(--ck);border-color:var(--ck)">Save special order</button>` : ''}
     </form>`);
-  (c ? $('[name=description]') : $('#ocs'))?.focus();
+  (c ? $('#oitemq') : $('#ocs'))?.focus();
 }
 
 // ---------- One special order ----------
@@ -132,7 +136,33 @@ async function pageOrder(id) {
 
 // ---------- Taps and forms ----------
 
+let ordItemT;
+document.addEventListener('keydown', async e => {
+  if (e.key !== 'Enter' || e.target.id !== 'oitemq') return;
+  e.preventDefault();
+  const qv = e.target.value.trim();
+  if (!qv) return;
+  try {
+    const list = await GET('/items?q=' + encodeURIComponent(qv));
+    app.cache.ordItemHits = list;
+    const exact = list.find(i => i.barcode === qv || (i.part_no || '').toUpperCase() === qv.toUpperCase()) || (list.length === 1 ? list[0] : null);
+    if (exact) ACT.orduseitem({ id: String(exact.id) });
+  } catch (er) { oops(er); }
+});
 Object.assign(ACT, {
+  // Fill the special order from a part in the list
+  orduseitem: d => {
+    const i = (app.cache.ordItemHits || []).find(x => x.id === Number(d.id));
+    if (!i) return;
+    const f = $('[data-form=ordnew]');
+    f.description.value = [i.brand, i.description].filter(Boolean).join(' ');
+    f.part_no.value = i.part_no || '';
+    f.price.value = Number(i.list_price).toFixed(2);
+    if (i.brand && !f.supplier.value) f.supplier.value = i.brand;
+    $('#oitemresults').innerHTML = `<p class="hint" style="color:var(--cg)"><b>Filled in:</b> ${esc(f.description.value)} · ${money(i.list_price)}${i.on_hand > 0 ? ` · <b>${i.on_hand} already on hand</b>, maybe no need to order` : ''}</p>`;
+    $('#oitemq').value = '';
+    f.qty.focus(); f.qty.select();
+  },
   ordcust: d => { location.hash = '#/order/new/' + d.id; },
   ordstatus: async d => {
     const o = app.cache.ord;
@@ -176,6 +206,23 @@ Object.assign(FORM, {
 });
 
 document.addEventListener('input', e => {
+  if (e.target.dataset.actInput === 'orditem') {
+    clearTimeout(ordItemT);
+    const qv = e.target.value.trim();
+    ordItemT = setTimeout(async () => {
+      const out = $('#oitemresults');
+      if (!out) return;
+      if (qv.length < 2) { out.innerHTML = ''; return; }
+      try {
+        const list = await GET('/items?q=' + encodeURIComponent(qv));
+        if ($('#oitemq')?.value.trim() !== qv) return;
+        app.cache.ordItemHits = list;
+        out.innerHTML = list.length ? list.slice(0, 10).map(i => `<div><p><b>${esc([i.brand, i.description].filter(Boolean).join(' '))}</b><small>${i.part_no ? esc(i.part_no) + ' · ' : ''}${money(i.list_price)} · ${i.on_hand} on hand</small></p>
+          <button type="button" class="sm pri" data-act="orduseitem" data-id="${i.id}">Use</button></div>`).join('')
+          : '<p class="empty">Not in the list. Type the part below.</p>';
+      } catch (er) { oops(er); }
+    }, 200);
+  }
   if (e.target.dataset.actInput === 'ordcustsearch') customerSearch(e.target, '#ocresults', c => `<button class="sm pri" data-act="ordcust" data-id="${c.id}">Pick</button>`);
 });
 

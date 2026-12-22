@@ -22,6 +22,9 @@ module.exports = {
     drawer_float: 200,
     // Who runs the shop's credit cards (shown on the payment screen)
     card_processor: 'Gravity',
+  // Card fee: percent added when a sale over this amount is paid by credit card (not debit)
+  card_fee_percent: 3,
+  card_fee_over: 500,
     // Boxes ticked for a new customer's monthly statement
     statement_defaults: { print: true, text: false, email: false },
     receipt_defaults: { print: true, text: false, email: false },
