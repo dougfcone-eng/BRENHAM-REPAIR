@@ -250,16 +250,42 @@ function homeOrdersBox(orders) {
 }
 
 // Panel on the customer's page
+// The customer's file: every special order or part, kept for history and lookup
 async function customerOrdersPanel(c) {
   const el = $('#custorders');
   if (!el) return;
   try {
     const list = await GET('/orders?which=customer&customer_id=' + c.id);
     if (!document.contains(el)) return;
-    el.innerHTML = `<div class="panel c-k" style="margin-top:16px;border-left:6px solid var(--ck)"><h3>Special orders or parts</h3>
-      ${list.length ? `<div class="list">${list.slice(0, 12).map(o => `<a class="${ORD[o.status][1]}" href="#/order/${o.id}"><b>${ordNo(o)} · ${esc(o.description)}</b><span>${o.status === 'arrived' ? 'In ' + fmtDate(o.arrived_at) : 'Ordered ' + fmtDate(o.created_at)}</span>${pill(ORD[o.status])}</a>`).join('')}</div>` : '<p class="empty">None.</p>'}
+    app.cache.custOrders = list;
+    const open = list.filter(o => ['ordered', 'arrived'].includes(o.status)).length;
+    el.innerHTML = `<div class="panel" style="margin-top:16px;border-left:6px solid var(--ck)"><h3>Special orders or parts · ${list.length}</h3>
+      <p class="hint" style="margin-top:-6px">Every part ever ordered for ${esc(c.name.split(' ')[0])}, kept in their file.${open ? ` <b>${open}</b> still open.` : ''} Tap one to see its history.</p>
+      ${list.length > 4 ? '<label>Look up a part<input id="custordq" data-act-input="custordfind" autocomplete="off" placeholder="Part name, part #, supplier or P-number"></label>' : ''}
+      <div id="custordlist" class="ordhist">${custOrdRows(list)}</div>
       <div class="acts" style="justify-content:flex-start"><a class="btnlink" href="#/order/new/${c.id}">+ Special order a part</a></div></div>`;
   } catch { /* panel is optional */ }
 }
+function custOrdStep(o) {
+  if (o.status === 'ordered') return ['1. On order', 'c-k'];
+  if (o.status === 'arrived') return o.notified_at ? ['3. On hold for pickup', 'c-k'] : ['2. Parts in – call customer', 'c-r'];
+  return ORD[o.status];
+}
+function custOrdRows(list) {
+  if (!list.length) return '<p class="empty">None yet.</p>';
+  return list.map(o => {
+    const st = custOrdStep(o);
+    return `<details class="${st[1]}"><summary><b>${ordNo(o)} · ${esc(o.description)}${o.qty !== 1 ? ` × ${o.qty}` : ''}</b>
+        <span>${o.part_no ? `<span class="mono">${esc(o.part_no)}</span> · ` : ''}${o.supplier ? esc(o.supplier) + ' · ' : ''}${money(o.price)} each · ordered ${fmtDate(o.created_at)}</span>${pill(st)}</summary>
+      <ul class="timeline" style="margin:8px 0 4px">${(o.history || []).map(e => `<li class="status">${esc(e.text)}<small>${esc(e.by || '')}${e.by ? ' · ' : ''}${fmtWhen(e.at)}</small></li>`).join('') || '<li>No history.</li>'}</ul>
+      <p style="margin:4px 0 8px">${o.wo_tag ? `For repair tag ${esc(o.wo_tag)} · ` : ''}${o.sale_id ? `<a href="#/sale/${o.sale_id}">Sale S-${o.sale_number}</a> · ` : ''}<a href="#/order/${o.id}">Open this order</a></p></details>`;
+  }).join('');
+}
+document.addEventListener('input', e => {
+  if (e.target.dataset.actInput !== 'custordfind') return;
+  const q = e.target.value.trim().toLowerCase();
+  const list = (app.cache.custOrders || []).filter(o => !q || [ordNo(o), o.description, o.part_no, o.supplier, o.notes].join(' ').toLowerCase().includes(q));
+  $('#custordlist').innerHTML = custOrdRows(list) + (q && !list.length ? '' : '');
+});
 
 ACT.ordforwo = d => { pageOrderNew(Number(d.cust), Number(d.wo)); };

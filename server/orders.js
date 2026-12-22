@@ -34,7 +34,14 @@ module.exports = function orderRoutes({ Bad, wrap, str, log, dateOrNull }) {
     const which = req.query.which || 'open';
     let where = "o.status IN ('ordered','arrived')", params = [];
     if (which === 'closed') where = "o.status IN ('picked_up','cancelled') AND o.updated_at > now() - interval '90 days'";
-    if (which === 'customer') { where = 'o.customer_id = $1'; params = [Number(req.query.customer_id) || 0]; }
+    if (which === 'customer') {
+      // The customer's file: every special order they ever had, newest first, with its full history
+      const cid = Number(req.query.customer_id) || 0;
+      return res.json(await db.all(`SELECT ${COLS}, sa.number AS sale_number,
+          COALESCE((SELECT json_agg(json_build_object('text', e.text, 'at', e.created_at, 'by', s2.name) ORDER BY e.created_at, e.id)
+            FROM special_order_events e LEFT JOIN staff s2 ON s2.id = e.staff_id WHERE e.order_id = o.id), '[]') AS history
+        ${FROM} LEFT JOIN sales sa ON sa.id = o.sale_id WHERE o.customer_id = $1 ORDER BY o.created_at DESC, o.id DESC LIMIT 5000`, [cid]));
+    }
     if (which === 'repair') { where = 'o.wo_id = $1'; params = [Number(req.query.wo_id) || 0]; }
     res.json(await db.all(`SELECT ${COLS} ${FROM} WHERE ${where}
       ORDER BY (o.status = 'arrived') DESC, COALESCE(o.arrived_at, o.created_at) ASC LIMIT 500`, params));
@@ -86,6 +93,11 @@ module.exports = function orderRoutes({ Bad, wrap, str, log, dateOrNull }) {
         picked_up_at = CASE WHEN $9 = 'picked_up' THEN COALESCE(picked_up_at, now()) WHEN $9 IN ('ordered','arrived') THEN NULL ELSE picked_up_at END,
         updated_at=now() WHERE id=$1`,
       [id, f.part_no, f.description, f.qty, f.price, f.supplier, f.expected_on, f.notes, status]);
+    // Changes to the part are kept in the history too
+    const label = { description: 'Part', part_no: 'Part #', qty: 'Qty', price: 'Price', supplier: 'Supplier', expected_on: 'Expected', notes: 'Notes' };
+    const show = (k, v) => (v === null || v === '' ? '(blank)' : k === 'price' ? '$' + Number(v).toFixed(2) : String(v));
+    const changed = Object.keys(label).filter(k => String(cur[k] ?? '') !== String(f[k] ?? '') && !(k === 'qty' || k === 'price' ? Number(cur[k]) === Number(f[k]) : false));
+    if (changed.length) await event(id, req.staff.id, 'Changed ' + changed.map(k => k === 'notes' ? 'notes' : `${label[k]}: ${show(k, cur[k])} → ${show(k, f[k])}`).join('; '));
     if (status !== cur.status) {
       await event(id, req.staff.id, NAMES[status]);
       if (cur.wo_id) await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)", [cur.wo_id, req.staff.id, `Special order P-${cur.number}: ${NAMES[status]}`]);

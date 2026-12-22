@@ -127,3 +127,8 @@ body.practice header{background:#3a2412}
 button.update-ready{background:var(--cg) !important;color:#fff !important;border-color:var(--cg) !important;font-weight:700;animation:updpulse 2s ease-in-out infinite}
 @keyframes updpulse{50%{box-shadow:0 0 0 6px rgba(29,125,44,.35)}}
 @media (prefers-reduced-motion:reduce){button.update-ready{animation:none}}
+/* Customer file: special order history */
+.ordhist details{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--c);border-radius:10px;padding:8px 12px;margin:6px 0}
+.ordhist summary{cursor:pointer;display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;list-style:none}
+.ordhist summary::-webkit-details-marker{display:none}
+.ordhist summary b{flex:1 1 220px}.ordhist summary>span:not(.pill){color:var(--mut);flex:2 1 260px}
