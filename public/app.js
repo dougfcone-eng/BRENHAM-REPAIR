@@ -275,17 +275,17 @@ async function pageHome() {
   const toFile = claims.filter(c => c.status === 'draft').length;
   const waiting = claims.filter(c => c.status === 'submitted').length;
   frame('#/', `
-    <form class="lookup" data-form="taglookup"><label for="tl" style="color:var(--ink);font-size:17px">Find a repair</label>
-      <input id="tl" name="q" data-act-input="wofind" placeholder="Tag #, phone or name" autocomplete="off" style="width:min(360px,100%);font-size:19px;text-align:left"><button class="pri">Find</button></form>
+    <form class="lookup" data-form="taglookup"><label for="tl" style="color:var(--ink);font-size:17px">Customer lookup</label>
+      <input id="tl" name="q" data-act-input="wofind" placeholder="Phone, name or tag #" autocomplete="off" style="width:min(360px,100%);font-size:19px;text-align:left"><button class="pri">Find</button></form>
     <div class="findhelp">
-      <p><b>Start typing any one of these. Repairs and customers show up as you type:</b></p>
+      <p><b>Start typing any one of these. Customers show up as you type:</b></p>
       <ul>
         <li><span class="pill c-b">Tag number</span> the number on the paper tag, like <b>1042</b> or <b>Y1042</b>. Tap <b>Find</b> to jump straight to it.</li>
         <li><span class="pill c-g">Phone number</span> all of it or just the last 4, like <b>0201</b>. Shows that customer's repairs.</li>
         <li><span class="pill c-p">Name</span> first or last name, or the company, like <b>Smith</b>.</li>
         <li><span class="pill c-o">Serial or machine</span> like <b>TimeCutter</b> or part of the serial number.</li>
       </ul>
-      <p class="hint">As soon as the customer is found, their repair board shows here. If several match, tap the right one. Picked-up repairs are hidden: tap <b>Show picked up before</b>. Nothing found? The customer may be new: tap <b>Check in a repair</b>.</p>
+      <p class="hint">Tap the customer (or tap <b>Find</b>) and two tiles pop up: <b>Repairs</b> shows their repair board, <b>Sales</b> starts a sale or shows what they bought. A tag number goes straight to the repair. Nothing found? The customer may be new: <a href="#/customer/new">add them</a>.</p>
     </div>
     <div id="wofind" style="margin-bottom:16px"></div>
     <div class="home">
@@ -521,39 +521,90 @@ async function findRepairs(qv, go) {
     const owners = [...new Set(open.map(w => w.customer_id))];
     const want = tagFrom(qv, false);
     const tagHit = want && open.find(w => (w.tag_prefix || '') + w.tag === want);
+    // One customer for this search (a tag points at its repair's customer)
+    const custById = new Map(custs.map(c => [c.id, c]));
+    const one = tagHit ? tagHit.customer_id : owners.length === 1 && (!custs.length || custById.has(owners[0])) && custs.length <= 1 ? owners[0] : custs.length === 1 ? custs[0].id : null;
     if (go) {
       if (tagHit) { location.hash = '#/repair/' + tagHit.id; return; }
-      const one = owners.length === 1 ? owners[0] : custs.length === 1 ? custs[0].id : null;
-      if (one) { location.hash = '#/repairs/customer/' + one; return; }
+      if (one) { openCustChoice(one); return; }
     }
     if (help) help.hidden = true;
     const row = w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`;
-    const custBtn = c => `<a class="${CONTACT[c.contact_pref][1]}" href="#" data-act="findcust" data-id="${c.id}"><b>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</b><span>${esc(c.phones.map(x => fmtPhone(x.phone)).join(' · '))}</span>${c.ag_status === 'expired' ? pill(AG.expired) : ''}<span class="btnlink" style="min-height:36px">Show their board</span></a>`;
-    // Found the customer: show their board right here
-    const cid = tagHit ? tagHit.customer_id : owners.length === 1 ? owners[0] : custs.length === 1 ? custs[0].id : null;
-    if (cid) {
-      const others = custs.filter(c => c.id !== cid);
-      await showFindBoard(cid, tagHit && tagHit.id, my);
-      if (my !== findSeq) return;
-      if (others.length) out.insertAdjacentHTML('beforeend', `<details style="margin-top:12px"><summary>${others.length} other customer${others.length === 1 ? '' : 's'} match "${esc(qv)}"</summary><div class="list" style="margin-top:6px">${others.slice(0, 8).map(custBtn).join('')}</div></details>`);
-      return;
+    const inShop = id => open.filter(w => w.customer_id === id).length;
+    const custCard = c => `<a class="custpick ${CONTACT[c.contact_pref][1]}" href="#" data-act="findcust" data-id="${c.id}"><b>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</b>
+      <span>${esc(c.phones.map(x => fmtPhone(x.phone)).join(' · '))}${inShop(c.id) ? ` · <b>${inShop(c.id)}</b> in the shop` : ''}</span>${c.ag_status === 'expired' ? pill(AG.expired) : ''}<span class="btnlink pri" style="min-height:40px">Open</span></a>`;
+    let html = '';
+    if (tagHit) html += `<p class="hint" style="margin:0 0 6px"><b>Tag ${esc(tagHit.tag_label)}</b>: tap it to open the repair, or tap <b>Find</b>.</p><div class="list" style="margin-bottom:10px">${row(tagHit)}</div>`;
+    // Customers from repairs that matched (serial, machine, tag) who are not in the name/phone matches
+    const extra = owners.filter(id => !custById.has(id)).map(id => { const w = open.find(x => x.customer_id === id); return { id, name: w.customer_name, company: '', contact_pref: 'call', phones: w.customer_phone ? [{ phone: w.customer_phone }] : [] }; });
+    const all = [...custs, ...extra];
+    if (all.length) {
+      html += `<p class="hint" style="margin:0 0 6px"><b>${all.length === 1 ? 'Customer found.' : `${all.length}${custs.length === 50 ? '+' : ''} customers match.`}</b> Tap the customer, then pick <b>Repairs</b> or <b>Sales</b>.</p><div class="list">${all.slice(0, 10).map(custCard).join('')}</div>`;
+      if (!tagHit && open.length && !custs.length) html += `<p class="hint" style="margin:12px 0 0"><b>Repairs that match:</b></p><div class="list">${open.map(row).join('')}</div>`;
+    } else if (list.length) {
+      html += `<div class="list">${list.map(row).join('')}</div>`;
+    } else {
+      html = `<p class="empty">Nobody found for "${esc(qv)}". New customer? <a href="#/customer/new">Add them</a>.</p>`;
     }
-    // Several customers: pick one to see their board
-    out.innerHTML = custs.length
-      ? `<p class="hint" style="margin:0 0 6px"><b>${custs.length}${custs.length === 50 ? '+' : ''} customers match.</b> Tap the right one to see their repair board.</p><div class="list">${custs.slice(0, 10).map(custBtn).join('')}</div>
-         ${open.length ? `<p class="hint" style="margin:12px 0 0"><b>In the shop:</b> ${open.length}</p><div class="list">${open.map(row).join('')}</div>` : ''}`
-      : list.length
-        ? `<p class="hint" style="margin:0"><b>In the shop:</b> ${open.length}</p><div class="list">${open.map(row).join('') || '<p class="empty">Nothing in the shop for this search.</p>'}</div>${closedList.length ? `<details style="margin-top:6px"><summary>Show ${closedList.length} picked up before</summary><div class="list" style="margin-top:6px">${closedList.map(row).join('')}</div></details>` : ''}`
-        : `<p class="empty">Nobody found for "${esc(qv)}". New customer? <a href="#/customer/new">Add them</a>.</p>`;
+    out.innerHTML = html;
   } catch (e) { oops(e); }
 }
-async function showFindBoard(cid, hitId, seq) {
-  const out = $('#wofind');
-  const d = await custBoardData(cid);
-  if ((seq && seq !== findSeq) || !document.contains(out)) return;
+// Customer picked on the home screen: two big tiles, Repairs or Sales
+async function openCustChoice(cid) {
+  const my = ++findSeq;
+  let d;
+  try { d = await custBoardData(cid); } catch (e) { return oops(e); }
+  if (my !== findSeq) return;
   app.cache.boardCust = d.c;
-  out.innerHTML = custBoardHtml(d, hitId, true);
-  custAlert(d.c);
+  app.cache.findData = d;
+  if (!isCounter()) return showCustView('repairs'); // techs go straight to repairs
+  const c = d.c;
+  app.alertSeen = app.alertSeen || {};
+  app.alertSeen[c.id + '@' + location.hash] = true; // the note shows in this box instead
+  document.querySelector('.alertpop')?.remove();
+  const el = document.createElement('div');
+  el.className = 'alertpop choicepop';
+  el.innerHTML = `<div class="choicebox" role="dialog" aria-modal="true" aria-labelledby="choiceh">
+    <button class="sm closex" data-act="alertclose" aria-label="Close">✕</button>
+    <h2 id="choiceh">${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</h2>
+    <p class="mut" style="margin:-4px 0 12px">${esc(c.phones.map(p => fmtPhone(p.phone)).join(' · '))}</p>
+    ${c.alert_note ? `<div class="alerttext sm" style="margin-bottom:14px"><b>Note:</b> ${esc(c.alert_note)}</div>` : ''}
+    <div class="choicetiles">
+      <button class="big c-y" data-act="custview" data-v="repairs">Repairs<small><b>${d.mine.length}</b> machine${d.mine.length === 1 ? '' : 's'} in the shop${d.myOrders.length ? ` · <b>${d.myOrders.length}</b> special order${d.myOrders.length === 1 ? '' : 's'}` : ''}</small></button>
+      <button class="big c-g" data-act="custview" data-v="sales">Sales<small>New sale, estimate, what they bought${c.account_owed > 0 ? ` · owes <b>${money(c.account_owed)}</b>` : ''}</small></button>
+    </div></div>`;
+  document.body.append(el);
+  el.querySelector('.big').focus();
+}
+async function showCustView(v) {
+  ACT.alertclose();
+  const out = $('#wofind'), d = app.cache.findData;
+  if (!out || !d) return;
+  $('.findhelp') && ($('.findhelp').hidden = true);
+  const c = d.c;
+  const tabs = isCounter() ? `<div class="subnav" style="margin:0 0 10px"><a href="#" data-act="custview" data-v="repairs" ${v === 'repairs' ? 'aria-current="page"' : ''}>Repairs</a><a href="#" data-act="custview" data-v="sales" ${v === 'sales' ? 'aria-current="page"' : ''}>Sales</a></div>` : '';
+  if (v === 'repairs') { out.innerHTML = tabs + custBoardHtml(d, null, true); return; }
+  out.innerHTML = tabs + `<div class="custboard inline"><p class="empty">Loading…</p></div>`;
+  try {
+    const sales = await GET('/sales?which=customer&customer_id=' + c.id);
+    if (!document.contains(out)) return;
+    const openList = sales.filter(s => s.status === 'open');
+    const done = sales.filter(s => s.status !== 'open');
+    out.innerHTML = tabs + `<div class="custboard inline">
+      <div class="bar" style="margin:0 0 4px"><h3 style="margin:0">${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</h3>${pill(CONTACT[c.contact_pref])}${c.ag_status && AG[c.ag_status] ? pill(AG[c.ag_status]) : ''}</div>
+      <div class="acts" style="justify-content:flex-start;margin:6px 0 12px">
+        <button class="pri" data-act="newsale" data-cust="${c.id}" style="min-height:56px;font-size:18px">+ New sale</button>
+        <button class="c-y" data-act="newsale" data-kind="estimate" data-cust="${c.id}">+ Estimate</button>
+        <button class="c-b" data-act="newsale" data-kind="order" data-cust="${c.id}">+ Sales order</button>
+        <a class="btnlink" href="#/order/new/${c.id}" style="background:var(--ck);color:#fff;border-color:var(--ck)">+ Special order</a>
+        <a class="btnlink" href="#/customer/${c.id}">Customer page</a></div>
+      ${c.account_owed > 0 ? `<div class="warn c-o"><b>Owes ${money(c.account_owed)} on account</b>${c.credit_limit !== null ? ` · credit limit ${money(c.credit_limit)}` : ''}. <a href="#/owed">See charges</a></div>` : ''}
+      ${agWarn(c)}
+      ${openList.length ? `<h3>Not finished · estimates · sales orders</h3><div class="list" style="margin:6px 0 14px">${openList.map(saleRow).join('')}</div>` : ''}
+      <h3>What they bought</h3><div class="list" style="margin-top:6px">${done.slice(0, 15).map(saleRow).join('') || '<p class="empty">No sales yet.</p>'}</div>
+      ${done.length > 15 ? `<p class="hint"><a href="#/customer/${c.id}">See all ${done.length} on the customer page</a></p>` : ''}
+    </div>`;
+  } catch (e) { oops(e); }
 }
 function customerSearch(input, targetSel, linkFn) {
   clearTimeout(searchT);
@@ -1212,7 +1263,8 @@ ACT.custalertclear = async () => {
   try { await api('PUT', `/customers/${app.cache.cust.id}/alert`, { alert_note: '' }); refresh(); } catch (e) { oops(e); }
 };
 ACT.showalert = () => { const c = app.cache.boardCust; if (c) { app.alertSeen = {}; custAlert(c); } };
-ACT.findcust = async d => { findSeq++; try { await showFindBoard(Number(d.id), null, findSeq); } catch (e) { oops(e); } };
+ACT.findcust = d => openCustChoice(Number(d.id));
+ACT.custview = d => showCustView(d.v);
 
 // ---------- New update available ----------
 // The page loaded with this version; the server says which one is live now.
