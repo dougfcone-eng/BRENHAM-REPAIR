@@ -350,7 +350,7 @@ function supersedeHtml(i, q) {
 }
 
 // Parts by machine model (blades, belts, filters, plugs): from the shop's list in Inventory
-const MP_KIND = { blade: 'Blade', 'deck belt': 'Deck belt', 'drive belt': 'Drive belt', 'air filter': 'Air filter', 'oil filter': 'Oil filter', 'fuel filter': 'Fuel filter', 'spark plug': 'Spark plug', 'service kit': 'Service kit', other: 'Part' };
+const MP_KIND = { blade: 'Blade', 'deck belt': 'Deck belt', 'drive belt': 'Drive belt', 'air filter': 'Air filter', 'oil filter': 'Oil filter', 'hydro filter': 'Hydro filter', 'fuel filter': 'Fuel filter', 'spark plug': 'Spark plug', 'service kit': 'Service kit', other: 'Part' };
 let mpT;
 async function loadModelParts(sel, text, target) {
   const box = $(sel); if (!box) return;

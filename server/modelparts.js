@@ -5,7 +5,7 @@ const db = require('./db');
 const auth = require('./auth');
 
 const norm = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-const KINDS = ['blade', 'deck belt', 'drive belt', 'air filter', 'oil filter', 'fuel filter', 'spark plug', 'service kit', 'other'];
+const KINDS = ['blade', 'deck belt', 'drive belt', 'air filter', 'oil filter', 'hydro filter', 'fuel filter', 'spark plug', 'service kit', 'other'];
 
 // Does this row fit "Toro TimeCutter SS5000 50 in"? Model names must appear; deck must match when both are known.
 function fits(row, text) {

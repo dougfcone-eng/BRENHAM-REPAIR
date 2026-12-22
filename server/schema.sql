@@ -471,3 +471,24 @@ CREATE TABLE IF NOT EXISTS used_costs (
   created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS used_costs_unit ON used_costs(used_id);
+
+-- One-time additions to starting lists (so a part a manager removed doesn't come back)
+CREATE TABLE IF NOT EXISTS seed_marks (name text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now());
+-- More Scag and Exmark parts (Dec 2026), from dealer parts catalogs and matching listings
+INSERT INTO model_parts(brand, models, deck, kind, part_no, old_part_nos, description, qty, note)
+SELECT * FROM (VALUES
+  ('Scag', 'Liberty Z, SZL48, SMZL48', '48', 'deck belt', '485350', '', 'Cutter deck belt, Liberty Z 48 in', 1, 'Check model and serial.'),
+  ('Scag', 'Freedom Z, SFZ48, SMFZ48', '48', 'deck belt', '483325', '', 'Cutter deck belt, Freedom Z 48 in', 1, 'Check model and serial.'),
+  ('Scag', 'Freedom Z, SFZ52, SMFZ52', '52', 'deck belt', '483326', '', 'Cutter deck belt, Freedom Z 52 in', 1, 'Aftermarket SureFit 504-00099 also fits. Check model and serial.'),
+  ('Scag', 'Tiger Cat, Tiger Cat II, STC48, STCII48, SMTC48, Tiger Cub, Wildcat', '48', 'deck belt', '483241', '485634', 'Cutter deck belt, 48 in Tiger Cat, Tiger Cub, Wildcat', 1, 'Check model and serial.'),
+  ('Scag', 'Tiger Cat II, STCII52, STCII-52V', '52', 'deck belt', '486284', '', 'Cutter deck drive belt, Tiger Cat II 52 in', 1, 'From the dealer parts catalog: check serial range.'),
+  ('Exmark', 'Lazer Z', '52', 'blade', '103-6402', '', 'Blade, notched, 52 in deck (15/16 in hole)', 3, 'Check model and serial.'),
+  ('Exmark', 'Lazer Z', '52', 'deck belt', '1-633366', '', 'Belt, blade drive, 52 in deck (older Lazer Z)', 1, 'Newer air-cooled Lazer Z (serial 790,000 and up) use a different belt.'),
+  ('Exmark', 'Lazer Z, Metro HP', '72', 'deck belt', '1-643052', '', 'Belt, blade drive, 72 in deck', 1, 'Check model and serial.'),
+  ('Exmark', 'Lazer Z S-Series, LZS, Lazer Z E-Series, LZE', '', 'hydro filter', '116-0164', '', 'Hydro (transmission) filter', 2, 'Listed for Lazer Z S 48 and 60 in, and E 60 in. Some kits use 2 per machine.'),
+  ('Exmark', 'Lazer Z E-Series, LZE', '', 'oil filter', '49065-2071', '', 'Engine oil filter, Kawasaki engine', 1, 'Kawasaki number. Check the engine model on the engine tag.'),
+  ('Exmark', 'Lazer Z E-Series, LZE', '', 'air filter', '11013-7038', '', 'Air filter, primary, Kawasaki engine', 1, 'Kawasaki number. Check the engine model on the engine tag.'),
+  ('Exmark', 'Lazer Z E-Series, LZE', '', 'air filter', '11013-7039', '', 'Air filter, inner (secondary), Kawasaki engine', 1, 'Kawasaki number. Check the engine model on the engine tag.')
+) AS v(brand, models, deck, kind, part_no, old_part_nos, description, qty, note)
+WHERE NOT EXISTS (SELECT 1 FROM seed_marks WHERE name = 'model_parts_2');
+INSERT INTO seed_marks(name) VALUES ('model_parts_2') ON CONFLICT DO NOTHING;
