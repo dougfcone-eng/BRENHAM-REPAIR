@@ -543,3 +543,8 @@ CREATE TABLE IF NOT EXISTS labor_timers (
 );
 CREATE INDEX IF NOT EXISTS labor_timers_running ON labor_timers(staff_id) WHERE stopped_at IS NULL;
 CREATE INDEX IF NOT EXISTS labor_timers_wo ON labor_timers(wo_id);
+
+-- Shop labor rate set to $110 an hour (owner, Dec 2026). Once only, and only over the $95 placeholder.
+UPDATE settings SET value = '110'::jsonb WHERE key = 'shop_labor_rate' AND value = '95'::jsonb
+  AND NOT EXISTS (SELECT 1 FROM seed_marks WHERE name = 'shop_labor_rate_110');
+INSERT INTO seed_marks(name) VALUES ('shop_labor_rate_110') ON CONFLICT DO NOTHING;

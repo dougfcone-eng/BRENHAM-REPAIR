@@ -41,7 +41,7 @@ module.exports = function timerRoutes({ Bad, wrap, str, log }) {
         await c.query('UPDATE wo_lines SET qty = qty + $2 WHERE id=$1', [prev.id, h]);
         lineId = prev.id;
       } else {
-        const rate = Number((await c.query("SELECT value FROM settings WHERE key='shop_labor_rate'")).rows[0]?.value ?? 95);
+        const rate = Number((await c.query("SELECT value FROM settings WHERE key='shop_labor_rate'")).rows[0]?.value ?? 110);
         lineId = (await c.query(`INSERT INTO wo_lines(wo_id, kind, part_no, description, qty, price, warranty) VALUES ($1,'labor','',$2,$3,$4,false) RETURNING id`,
           [t.wo_id, `Shop labor (${name})${note ? ': ' + note : ''}`.slice(0, 300), h, rate])).rows[0].id;
       }

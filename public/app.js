@@ -1015,7 +1015,7 @@ async function pageSettings(tab) {
           <label>Card machine company<input name="cardco" value="${esc(S.card_processor ?? 'Gravity')}"></label></div>
         <div class="row"><label>Credit card fee (%)<input name="cardfee" inputmode="decimal" value="${S.card_fee_percent ?? 3}"></label>
           <label>Add the fee when the sale is over ($)<input name="cardover" inputmode="decimal" value="${S.card_fee_over ?? 500}"></label></div>
-        <div class="row"><label>Shop labor rate: customer pays per hour ($)<input name="shoprate" inputmode="decimal" value="${S.shop_labor_rate ?? 95}"></label>
+        <div class="row"><label>Shop labor rate: customer pays per hour ($)<input name="shoprate" inputmode="decimal" value="${S.shop_labor_rate ?? 110}"></label>
         <label>Labor on used machines: cost per hour ($)<input name="usedrate" inputmode="decimal" value="${S.used_labor_rate ?? 95}"></label></div>
         <p class="hint">The fee shows as its own line on the invoice. It is never added for debit cards. Set the fee to 0 to turn it off.</p>
         <label>New customers get receipts and invoices by</label>
