@@ -611,8 +611,7 @@ Object.assign(FORM, {
       const out = await POST(`/sales/${s.id}/payments`, { ...f, method: m });
       renderSale(out);
       if (out.change > 0) {
-        $('#main').insertAdjacentHTML('afterbegin', `<div class="change">Give back change: <b>${money(out.change)}</b></div>`);
-        window.scrollTo(0, 0);
+        showChange(out.change, Number(f.amount) || 0);
       } else toast(out.status === 'paid' ? 'Paid in full' : `${PAY[m][0]} recorded`);
     } catch (e) { $('#payerr').textContent = e.message; btn.disabled = false; }
   },
@@ -697,3 +696,17 @@ document.addEventListener('change', e => {
   if (t === 'daypick' && e.target.value) location.hash = '#/day/' + e.target.value;
   if (t === 'stmtmonth' && e.target.value) location.hash = '#/statements/' + e.target.value;
 });
+// Cash change: big, in the middle of the screen, until the counter taps Done
+function showChange(change, handed) {
+  document.querySelector('.changepop')?.remove();
+  const el = document.createElement('div');
+  el.className = 'alertpop changepop';
+  el.innerHTML = `<div class="changebox" role="alertdialog" aria-modal="true" aria-labelledby="chgh">
+    <p id="chgh" class="chglabel">Give back change</p>
+    <p class="chgamt">${money(change)}</p>
+    ${handed ? `<p class="chgsub">They handed you <b>${money(handed)}</b></p>` : ''}
+    <button class="pri chgdone" data-act="changedone">Done, change given</button></div>`;
+  document.body.append(el);
+  el.querySelector('.chgdone').focus();
+}
+ACT.changedone = () => document.querySelector('.changepop')?.remove();

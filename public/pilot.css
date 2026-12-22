@@ -144,3 +144,9 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .backbar{margin:0 0 10px}
 .backbtn{min-height:48px;padding:0 20px;font-size:18px;font-weight:700;border-radius:12px;background:var(--card);border:2px solid var(--ink);color:var(--ink)}
 @media print{.backbar{display:none}}
+/* Cash change: big in the middle */
+.changebox{background:var(--card);border:6px solid var(--cg);border-radius:24px;padding:28px 32px;max-width:620px;width:100%;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.chglabel{margin:0;font:700 34px Outfit,sans-serif;color:var(--cg)}
+.chgamt{margin:6px 0;font:800 clamp(72px,16vw,140px)/1 Outfit,sans-serif;color:var(--ink)}
+.chgsub{margin:4px 0 22px;font-size:22px;color:var(--mut)}
+.chgdone{width:100%;min-height:72px;font-size:26px}
