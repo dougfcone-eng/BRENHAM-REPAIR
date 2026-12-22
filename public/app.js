@@ -203,7 +203,7 @@ async function route(keep) {
   if (keep !== true) window.scrollTo(0, 0);
   try {
     if (!page) return await pageHome();
-    if (page === 'repairs') return await pageBoard(id);
+    if (page === 'repairs') return await pageBoard(id, sub);
     if (page === 'repair') return await pageRepair(Number(id));
     if (page === 'checkin') return await pageCheckin(id ? Number(id) : null);
     if (page === 'customers') return await pageCustomers();
@@ -246,9 +246,9 @@ async function pageHome() {
         <li><span class="pill c-p">Name</span> first or last name, or the company, like <b>Smith</b>.</li>
         <li><span class="pill c-o">Serial or machine</span> like <b>TimeCutter</b> or part of the serial number.</li>
       </ul>
-      <p class="hint">Repairs in the shop are listed first, in color. Picked-up repairs are gray, below them. Nothing found? The customer may be new: tap <b>Check in a repair</b>.</p>
+      <p class="hint">If everything in the shop is one customer's, their repair board pops up. Picked-up repairs are hidden: tap <b>Show picked up before</b>. Nothing found? The customer may be new: tap <b>Check in a repair</b>.</p>
     </div>
-    <div id="wofind" class="list" style="margin-bottom:16px"></div>
+    <div id="wofind" style="margin-bottom:16px"></div>
     <div class="home">
       ${isCounter() ? `<a class="big c-g" href="#" data-act="newsale">New sale<small>Ring up parts, equipment or service</small></a>` : ''}
       <a class="big c-b" href="#/checkin">Check in a repair<small>Customer, machine, tag number</small></a>
@@ -265,28 +265,45 @@ async function pageHome() {
 
 // ---------- Repair board ----------
 
-async function pageBoard(filter) {
+// One machine on the board
+function boardCard(w) {
+  const late = w.promised_on && w.promised_on < today() && w.status !== 'ready';
+  const d = daysSince(w.created_at);
+  return `<a class="card ${STAT[w.status][1]}" href="#/repair/${w.id}"><b><span class="tagno">${esc(w.tag_label)}</span>${esc(w.customer_name)}</b>
+    <span>${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''}</span>
+    <span class="pb">${esc(w.problem).slice(0, 90)}</span>
+    <small>${d === 0 ? 'In today' : `In ${d} day${d === 1 ? '' : 's'}`}${w.tech_name ? ' · ' + esc(w.tech_name) : ''}${w.claim_count ? ' · Warranty' : ''}</small>
+    ${late ? `<small class="late">Promised ${fmtDate(w.promised_on)}</small>` : w.promised_on ? `<small>Promised ${fmtDate(w.promised_on)}</small>` : ''}</a>`;
+}
+const boardHtml = (wos, cols = BOARD) => `<div class="board">${cols.map(s => {
+  const list = wos.filter(w => w.status === s);
+  return `<section class="col ${STAT[s][1]}"><h3>${STAT[s][0]}<span>${list.length}</span></h3>${list.map(boardCard).join('') || '<p class="empty">None</p>'}</section>`;
+}).join('')}</div>`;
+
+// One customer's machines in the shop (from Find a repair)
+async function pageCustomerBoard(id) {
+  loading('#/repairs');
+  const [c, wos] = await Promise.all([GET('/customers/' + id), GET('/work-orders')]);
+  const mine = wos.filter(w => w.customer_id === id);
+  const done = c.repairs.filter(w => ['picked_up', 'cancelled'].includes(w.status));
+  frame('#/repairs', `<div class="bar"><h2>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</h2>${pill(CONTACT[c.contact_pref])}${c.ag_status && AG[c.ag_status] ? pill(AG[c.ag_status]) : ''}
+      <a class="btnlink" href="#/customer/${c.id}">Customer page</a><a class="btnlink" href="#/checkin/${c.id}" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in another</a></div>
+    <p class="mut" style="margin-top:-6px">${esc(c.phones.map(p => fmtPhone(p.phone)).join(' · '))} · <b>${mine.length}</b> machine${mine.length === 1 ? '' : 's'} in the shop</p>
+    ${agWarn(c)}
+    ${mine.length ? boardHtml(mine) : '<p class="empty">Nothing of theirs in the shop right now.</p>'}
+    ${done.length ? `<details style="margin-top:16px"><summary>Show ${done.length} picked up before</summary><div class="list" style="margin-top:8px">${done.map(w => `<a class="c-n" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div></details>` : ''}`);
+}
+
+async function pageBoard(filter, sub) {
+  if (filter === 'customer') return pageCustomerBoard(Number(sub));
   loading('#/repairs');
   const closed = filter === 'closed';
   const wos = await GET('/work-orders' + (closed ? '?which=closed' : ''));
-  const card = w => {
-    const late = w.promised_on && w.promised_on < today() && w.status !== 'ready';
-    const d = daysSince(w.created_at);
-    return `<a class="card ${STAT[w.status][1]}" href="#/repair/${w.id}"><b><span class="tagno">${esc(w.tag_label)}</span>${esc(w.customer_name)}</b>
-      <span>${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''}</span>
-      <span class="pb">${esc(w.problem).slice(0, 90)}</span>
-      <small>${d === 0 ? 'In today' : `In ${d} day${d === 1 ? '' : 's'}`}${w.tech_name ? ' · ' + esc(w.tech_name) : ''}${w.claim_count ? ' · Warranty' : ''}</small>
-      ${late ? `<small class="late">Promised ${fmtDate(w.promised_on)}</small>` : w.promised_on ? `<small>Promised ${fmtDate(w.promised_on)}</small>` : ''}</a>`;
-  };
   let body;
   if (closed) {
     body = wos.length ? `<div class="list">${wos.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div>` : '<p class="empty">No closed repairs in the last 60 days.</p>';
   } else {
-    const cols = filter === 'ready' ? ['ready'] : BOARD;
-    body = `<div class="board">${cols.map(s => {
-      const list = wos.filter(w => w.status === s);
-      return `<section class="col ${STAT[s][1]}"><h3>${STAT[s][0]}<span>${list.length}</span></h3>${list.map(card).join('') || '<p class="empty">None</p>'}</section>`;
-    }).join('')}</div>`;
+    body = boardHtml(wos, filter === 'ready' ? ['ready'] : BOARD);
   }
   frame('#/repairs', `<div class="bar"><h2>${closed ? 'Picked up (last 60 days)' : filter === 'ready' ? 'Ready for pickup' : 'Repair board'}</h2>
     <div class="subnav" style="margin:0"><a href="#/repairs" ${!filter ? 'aria-current="page"' : ''}>In the shop</a><a href="#/repairs/ready" ${filter === 'ready' ? 'aria-current="page"' : ''}>Ready</a><a href="#/repairs/closed" ${closed ? 'aria-current="page"' : ''}>Picked up</a></div>
@@ -429,23 +446,37 @@ async function findRepairs(qv, go) {
     ]);
     if (my !== findSeq || !document.contains(out)) return; // a newer search already started
     const open = list.filter(w => !['picked_up', 'cancelled'].includes(w.status));
+    const closedList = list.filter(w => ['picked_up', 'cancelled'].includes(w.status));
+    const owners = [...new Set(open.map(w => w.customer_id))];
+    const want = tagFrom(qv, false);
+    const tagHit = want && open.find(w => (w.tag_prefix || '') + w.tag === want);
     if (go) {
-      const want = tagFrom(qv, false);
-      const hit = want && open.find(w => (w.tag_prefix || '') + w.tag === want);
-      if (hit) { location.hash = '#/repair/' + hit.id; return; }
-      if (list.length === 1) { location.hash = '#/repair/' + list[0].id; return; }
+      if (tagHit) { location.hash = '#/repair/' + tagHit.id; return; }
+      if (owners.length === 1) { location.hash = open.length === 1 ? '#/repair/' + open[0].id : '#/repairs/customer/' + owners[0]; return; }
+      if (!open.length && list.length === 1) { location.hash = '#/repair/' + list[0].id; return; }
+      if (!open.length && custs.length === 1) { location.hash = '#/repairs/customer/' + custs[0].id; return; }
     }
     if (help) help.hidden = true;
-    const repairsHtml = list.length
-      ? `<p class="hint" style="margin:0"><b>Repairs:</b> ${open.length} in the shop${list.length > open.length ? `, ${list.length - open.length} picked up before` : ''}</p>` +
-        list.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')
-      : `<p class="empty">No repairs found for "${esc(qv)}".</p>`;
+    const row = w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>Tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(fmtPhone(w.customer_phone))} · ${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`;
+    const closedHtml = closedList.length ? `<details style="margin-top:6px"><summary>Show ${closedList.length} picked up before</summary><div class="list" style="margin-top:6px">${closedList.map(row).join('')}</div></details>` : '';
+    let repairsHtml;
+    if (owners.length === 1 && !tagHit) {
+      // Everything in the shop is one customer's: show their board
+      const w0 = open[0];
+      repairsHtml = `<div class="bar" style="margin:4px 0 8px"><h3 style="margin:0 auto 0 0;font-size:20px">${esc(w0.customer_name)} · ${open.length} in the shop</h3>
+          <a class="btnlink" href="#/customer/${w0.customer_id}">Customer page</a><a class="btnlink" href="#/checkin/${w0.customer_id}">+ Check in another</a></div>
+        ${boardHtml(open)}${closedHtml}`;
+    } else {
+      repairsHtml = list.length
+        ? `<p class="hint" style="margin:0"><b>In the shop:</b> ${open.length}</p><div class="list">${open.map(row).join('') || '<p class="empty">Nothing in the shop for this search.</p>'}</div>${closedHtml}`
+        : `<p class="empty">No repairs found for "${esc(qv)}".</p>`;
+    }
     // Customers who match, so a new repair can be checked in from here
     const custHtml = custs.length
       ? `<p class="hint" style="margin:10px 0 0"><b>Customers:</b> ${custs.length}${custs.length === 50 ? '+' : ''} found</p>` +
         custs.slice(0, 8).map(c => `<a class="${CONTACT[c.contact_pref][1]}" href="#/customer/${c.id}"><b>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</b><span>${esc(c.phones.map(x => fmtPhone(x.phone)).join(' · '))}</span>${c.ag_status === 'expired' ? pill(AG.expired) : ''}<span class="btnlink" data-href="#/checkin/${c.id}" style="min-height:36px">Check in a repair</span></a>`).join('')
       : `<p class="empty">No customers found either. New customer? <a href="#/customer/new">Add them</a>.</p>`;
-    out.innerHTML = repairsHtml + custHtml;
+    out.innerHTML = repairsHtml + `<div class="list" style="margin-top:10px">${custHtml}</div>`;
   } catch (e) { oops(e); }
 }
 function customerSearch(input, targetSel, linkFn) {
