@@ -354,6 +354,10 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       FROM sales s WHERE id=$1`, [id])).rows[0];
     if (s.status !== 'open' || cents(s.total - s.paid) > 0) return false;
     await c.query("UPDATE sales SET status='paid', paid_at=now() WHERE id=$1", [id]);
+    // A used machine on this sale is sold, at the price on the sale line
+    await c.query(`UPDATE used_units u SET status='sold', sold_on=CURRENT_DATE, updated_at=now(),
+        sold_price = COALESCE((SELECT l.price FROM sale_lines l WHERE l.sale_id=$1 AND l.kind='equipment' AND l.description LIKE '%stock U-' || u.number || '%' LIMIT 1), u.asking_price)
+      WHERE u.sale_id=$1 AND u.status IN ('prep','for_sale')`, [id]);
     // Special orders on this sale are picked up
     const so = (await c.query(`UPDATE special_orders SET status='picked_up', picked_up_at=now(), updated_at=now()
       WHERE sale_id=$1 AND status IN ('ordered','arrived') RETURNING id`, [id])).rows;

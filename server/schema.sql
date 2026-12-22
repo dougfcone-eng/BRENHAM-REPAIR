@@ -433,3 +433,41 @@ SELECT * FROM (VALUES
   ('Toro', 'Recycler, Super Recycler', '21', 'service kit', '130-8148', '', 'Maintenance kit, Briggs EXi 163cc engine', 1, 'Only for serial 400000000 and up.')
 ) AS v(brand, models, deck, kind, part_no, old_part_nos, description, qty, note)
 WHERE NOT EXISTS (SELECT 1 FROM model_parts);
+
+-- Used equipment: trade-ins and used units to resell, with every dollar of labor and parts put into them
+CREATE SEQUENCE IF NOT EXISTS used_number START 1001;
+CREATE TABLE IF NOT EXISTS used_units (
+  id            serial PRIMARY KEY,
+  number        integer NOT NULL UNIQUE DEFAULT nextval('used_number'),
+  brand         text NOT NULL DEFAULT '',
+  model         text NOT NULL DEFAULT '',
+  serial        text NOT NULL DEFAULT '',
+  year          text NOT NULL DEFAULT '',
+  hours         text NOT NULL DEFAULT '',
+  deck          text NOT NULL DEFAULT '',
+  acquired_how  text NOT NULL DEFAULT 'trade-in' CHECK (acquired_how IN ('trade-in','bought','other')),
+  customer_id   integer REFERENCES customers(id) ON DELETE SET NULL,
+  acquired_on   date,
+  acquired_cost numeric(10,2) NOT NULL DEFAULT 0,
+  asking_price  numeric(10,2),
+  status        text NOT NULL DEFAULT 'prep' CHECK (status IN ('prep','for_sale','sold','scrapped')),
+  sold_price    numeric(10,2),
+  sold_on       date,
+  sale_id       integer REFERENCES sales(id) ON DELETE SET NULL,
+  notes         text NOT NULL DEFAULT '',
+  created_by    integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS used_costs (
+  id          serial PRIMARY KEY,
+  used_id     integer NOT NULL REFERENCES used_units(id) ON DELETE CASCADE,
+  kind        text NOT NULL DEFAULT 'part' CHECK (kind IN ('part','labor','upgrade','other')),
+  part_no     text NOT NULL DEFAULT '',
+  description text NOT NULL DEFAULT '',
+  qty         numeric(10,2) NOT NULL DEFAULT 1,
+  cost        numeric(10,2) NOT NULL DEFAULT 0,
+  staff_id    integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS used_costs_unit ON used_costs(used_id);

@@ -31,7 +31,7 @@ const saleNo = s => (DOCK[s.kind || 'sale'][1]) + '-' + s.number;
 const cardCo = () => esc(app.settings.card_processor || 'card');
 
 function salesNav(active) {
-  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/sales/quotes', 'Estimates & orders'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory']];
+  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/sales/quotes', 'Estimates & orders'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory'], ['#/used', 'Used equipment']];
   return `<div class="bar"><h2>Sales</h2><button class="pri" data-act="newsale" style="min-height:52px;font-size:18px">+ New sale</button>
       <button data-act="newsale" data-kind="estimate" class="c-y" style="min-height:52px">+ New estimate</button><button data-act="newsale" data-kind="order" class="c-b" style="min-height:52px">+ New sales order</button></div>
     <nav class="subnav" aria-label="Sales">${tabs.map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
@@ -794,3 +794,101 @@ ACT.mpedit = d => { const r = app.cache.mpAll.find(x => x.id === Number(d.id)); 
 ACT.mpcancel = () => { $('#mpform').innerHTML = ''; };
 ACT.mpdel = async () => { const id = $('#mpform form').dataset.id; if (!confirm('Remove this part from the list?')) return; try { await api('DELETE', '/model-parts/' + id); toast('Removed'); refresh(); } catch (e) { oops(e); } };
 FORM.mpsave = async (f, form) => { try { const id = form.dataset.id; if (id) await PATCH('/model-parts/' + id, f); else await POST('/model-parts', f); toast('Saved'); refresh(); } catch (e) { oops(e); } };
+
+// ---------- Used equipment: what we have in it, and what it should sell for ----------
+const USED_ST = { prep: ['Getting it ready', 'c-o'], for_sale: ['For sale', 'c-g'], sold: ['Sold', 'c-b'], scrapped: ['Scrapped / parts', 'c-k'] };
+const USED_HOW = { 'trade-in': 'Trade-in', bought: 'Bought it', other: 'Other' };
+const USED_KIND = { part: 'Part', labor: 'Labor (hours)', upgrade: 'Upgrade / add-on', other: 'Other cost' };
+const usedName = u => [u.brand, u.model].filter(Boolean).join(' ');
+const marginHtml = m => m == null ? '<span class="mut">no price yet</span>' : `<b style="color:${m >= 0 ? 'var(--cg)' : 'var(--cr)'}">${m >= 0 ? '' : '−'}${money(Math.abs(m))}</b>`;
+
+async function pageUsedList(which) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/sales');
+  const list = await GET('/used' + (which === 'sold' ? '?which=sold' : ''));
+  frame('#/sales', `${salesNav('#/used')}
+    <div class="bar"><h2>Used equipment</h2><a class="btnlink pri" href="#/used/new">+ Add a used machine</a></div>
+    <div class="subnav"><a href="#/used" ${which !== 'sold' ? 'aria-current="page"' : ''}>In stock</a><a href="#/used/sold" ${which === 'sold' ? 'aria-current="page"' : ''}>Sold</a></div>
+    <p class="hint">Trade-ins and used machines. Each shows what we paid, every part and hour of labor put into it, and what it should sell for.</p>
+    <div class="list">${list.map(u => `<a href="#/used/${u.id}" class="${USED_ST[u.status][1]}"><b>U-${u.number} · ${esc(usedName(u))}${u.year ? ' · ' + esc(u.year) : ''}</b>
+      <span>In it <b>${money(u.in_it)}</b> · ${u.status === 'sold' ? `sold ${money(u.sold_price)}` : u.asking_price != null ? `asking ${money(u.asking_price)}` : 'no asking price'} · ${u.status === 'sold' ? 'made' : 'would make'} ${marginHtml(u.margin)}</span>${pill(USED_ST[u.status])}</a>`).join('') || '<p class="empty">None yet.</p>'}</div>`);
+}
+
+function usedForm(u) {
+  const v = u || { acquired_how: 'trade-in', status: 'prep', acquired_cost: '', acquired_on: today() };
+  const o = (obj, cur) => Object.entries(obj).map(([k, t]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${Array.isArray(t) ? t[0] : t}</option>`).join('');
+  return `<form class="form" data-form="usedsave" data-id="${u ? u.id : ''}" style="max-width:none">
+    <div class="row"><label>Brand<input name="brand" list="brands5" value="${esc(v.brand || '')}"></label><label>Model<input name="model" required value="${esc(v.model || '')}" placeholder="e.g. TimeCutter SS5000 50 in"></label><label>Serial number<input name="serial" value="${esc(v.serial || '')}" autocapitalize="characters"></label></div>
+    <div class="row"><label>Year<input name="year" inputmode="numeric" value="${esc(v.year || '')}"></label><label>Hours<input name="hours" inputmode="decimal" value="${esc(v.hours || '')}"></label><label>Deck (in)<input name="deck" inputmode="numeric" value="${esc(v.deck || '')}"></label></div>
+    <div class="row"><label>How we got it<select name="acquired_how">${o(USED_HOW, v.acquired_how)}</select></label><label>Date we got it<input type="date" name="acquired_on" value="${esc(v.acquired_on || '')}"></label>
+      <label>What we paid or gave in trade ($)<input name="acquired_cost" inputmode="decimal" value="${v.acquired_cost ?? ''}" required></label></div>
+    <div class="row"><label>Asking price ($)<input name="asking_price" inputmode="decimal" value="${v.asking_price ?? ''}" placeholder="Set it once it's ready"></label>
+      ${u && u.status !== 'sold' ? `<label>Where it is<select name="status">${o({ prep: USED_ST.prep, for_sale: USED_ST.for_sale, scrapped: USED_ST.scrapped }, v.status)}</select></label>` : ''}</div>
+    <label>Notes (condition, what it needs)<textarea name="notes" rows="2">${esc(v.notes || '')}</textarea></label>
+    <datalist id="brands5">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
+    <div class="acts" style="justify-content:flex-start"><button class="pri">${u ? 'Save' : 'Add used machine'}</button></div></form>`;
+}
+function pageUsedNew() {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  frame('#/sales', `${salesNav('#/used')}<div class="panel"><h2 style="margin-top:0">Add a used machine</h2>${usedForm(null)}</div>`);
+}
+
+async function pageUsed(id) {
+  loading('#/sales');
+  const u = await GET('/used/' + id);
+  app.cache.used = u;
+  const sold = u.status === 'sold';
+  const q = encodeURIComponent([u.brand, u.model].filter(Boolean).join(' '));
+  const comps = u.comps.filter(c => c.sold_price != null);
+  const avg = comps.length ? cents2(comps.reduce((t, c) => t + Number(c.sold_price), 0) / comps.length) : null;
+  frame('#/sales', `${salesNav('#/used')}
+    <div class="bar"><h2>U-${u.number} · ${esc(usedName(u))}${u.year ? ' · ' + esc(u.year) : ''}</h2>${pill(USED_ST[u.status])}</div>
+    <p class="mut" style="margin-top:-6px">${USED_HOW[u.acquired_how]}${u.customer_name ? ' from ' + esc(u.customer_name) : ''}${u.acquired_on ? ' · ' + fmtDate(u.acquired_on) : ''}${u.serial ? ' · serial ' + esc(u.serial) : ''}${u.hours ? ' · ' + esc(u.hours) + ' hours' : ''}</p>
+    <div class="usedsum">
+      <div><small>We paid</small><b>${money(u.acquired_cost)}</b></div>
+      <div><small>Parts and labor put in</small><b>${money(u.put_in)}</b><small>${Number(u.labor_hours) ? u.labor_hours + ' hours labor' : ''}</small></div>
+      <div class="tot"><small>Total in it</small><b>${money(u.in_it)}</b></div>
+      <div><small>${sold ? 'Sold for' : 'Asking'}</small><b>${sold ? money(u.sold_price) : u.asking_price != null ? money(u.asking_price) : '–'}</b></div>
+      <div><small>${sold ? 'We made' : 'We would make'}</small>${marginHtml(u.margin)}</div></div>
+    ${!sold && u.status !== 'scrapped' ? `<div class="acts" style="justify-content:flex-start;margin:10px 0"><button class="pri" data-act="usedsell" style="min-height:56px;font-size:18px">Sell it (ring it up)</button>${u.sale_id ? `<a class="btnlink" href="#/sale/${u.sale_id}">Open sale S-${u.sale_number}</a>` : ''}</div>` : u.sale_id ? `<p><a href="#/sale/${u.sale_id}">Sale S-${u.sale_number}</a></p>` : ''}
+    <div class="grid2">
+      <div>
+        <div class="panel"><h3>Parts, labor and upgrades put into it</h3>
+          ${u.costs.length ? `<div class="scroll"><table class="wtbl"><thead><tr><th>What</th><th class="n">Qty / hrs</th><th class="n">Cost each</th><th class="n">Total</th><th></th></tr></thead><tbody>
+            ${u.costs.map(x => `<tr><td><b>${USED_KIND[x.kind]}</b> · ${esc(x.description)}${x.part_no ? ` <span class="mono">${esc(x.part_no)}</span>` : ''}<br><small class="mut">${esc(x.staff_name || '')} · ${fmtDate(x.created_at)}</small></td><td class="n">${x.qty}</td><td class="n">${money(x.cost)}</td><td class="n">${money(x.qty * x.cost)}</td>
+              <td>${!sold ? `<button class="sm" data-act="usedcostdel" data-id="${x.id}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing put into it yet.</p>'}
+          ${!sold ? `<form data-form="usedcost" style="margin-top:10px">
+            <div class="row"><label>Kind<select name="kind">${Object.entries(USED_KIND).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select></label><label>Part number<input name="part_no" autocapitalize="characters" placeholder="Fills our cost from inventory"></label></div>
+            <div class="row"><label>What was done or put on<input name="description" placeholder="e.g. New blades, rear tires, seat"></label><label>Qty or hours<input name="qty" inputmode="decimal" value="1"></label><label>Our cost each ($)<input name="cost" inputmode="decimal" placeholder="Blank = inventory cost or labor rate"></label></div>
+            <button>Add</button></form>` : ''}
+        </div>
+        <div class="panel" style="margin-top:16px"><h3>Details</h3>${usedForm(u)}</div>
+      </div>
+      <div>
+        <div class="panel"><h3>What should it sell for?</h3>
+          ${comps.length ? `<p style="margin-top:0">We sold <b>${comps.length}</b> used ${esc(u.model)} before${avg != null ? `, for <b>${money(avg)}</b> on average` : ''}.</p>
+            <div class="scroll"><table class="wtbl"><thead><tr><th>Unit</th><th>Year · hours</th><th class="n">Sold</th><th class="n">In it</th><th class="n">Made</th></tr></thead><tbody>
+            ${comps.map(c => `<tr><td><a href="#/used/${c.id}">U-${c.number}</a><br><small class="mut">${fmtDate(c.sold_on)}</small></td><td>${esc(c.year || '–')} · ${esc(c.hours || '–')} h</td><td class="n">${money(c.sold_price)}</td><td class="n">${money(c.in_it)}</td><td class="n">${marginHtml(c.margin)}</td></tr>`).join('')}</tbody></table></div>`
+            : `<p style="margin-top:0" class="mut">We haven't sold a used ${esc(u.model || 'one')} in this system yet.</p>`}
+          ${u.new_sales.length ? `<p><b>Sold new here:</b> ${u.new_sales.slice(0, 5).map(n => `${money(n.price)} (S-${n.number}, ${fmtDate(n.paid_at)})`).join(' · ')}</p>` : ''}
+          <p><b>Check the going price online</b> (opens in a new tab):</p>
+          <div class="acts" style="justify-content:flex-start">
+            <a class="btnlink" target="_blank" rel="noopener" href="https://www.ebay.com/sch/i.html?_nkw=${q}&LH_Sold=1&LH_Complete=1">eBay: sold listings</a>
+            <a class="btnlink" target="_blank" rel="noopener" href="https://www.facebook.com/marketplace/search/?query=${q}">Facebook Marketplace</a>
+            <a class="btnlink" target="_blank" rel="noopener" href="https://www.google.com/search?q=${q}%20used%20price">Google</a></div>
+          <p class="hint">Price it so it covers the <b>${money(u.in_it)}</b> we have in it.</p>
+        </div>
+      </div>
+    </div>`);
+}
+const cents2 = n => Math.round(Number(n || 0) * 100) / 100;
+FORM.usedsave = async (f, form) => {
+  try {
+    const id = form.dataset.id;
+    if (id) { await PATCH('/used/' + id, f); toast('Saved'); refresh(); }
+    else { const u = await POST('/used', f); toast(`Added U-${u.number}`); location.hash = '#/used/' + u.id; }
+  } catch (e) { oops(e); }
+};
+FORM.usedcost = async f => { try { await POST(`/used/${app.cache.used.id}/costs`, f); toast('Added'); refresh(); } catch (e) { oops(e); } };
+ACT.usedcostdel = async d => { if (!confirm('Remove this cost?')) return; try { await api('DELETE', '/used-costs/' + d.id); refresh(); } catch (e) { oops(e); } };
+ACT.usedsell = async () => { try { const s = await POST(`/used/${app.cache.used.id}/sell`, {}); location.hash = '#/sale/' + s.id; } catch (e) { oops(e); } };

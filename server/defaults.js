@@ -15,6 +15,8 @@ module.exports = {
       Toro: '', Scag: '', Exmark: '', EGO: '', ECHO: '', STIHL: ''
     },
     warranty_labor_rate: 95,
+    // What an hour of shop labor counts as when it goes into a used machine
+    used_labor_rate: 95,
     report_emails: [],
     idle_lock_minutes: 15,
     // Brenham: 6.25% state + 1.5% city + 0.5% county. Confirm with the accountant.

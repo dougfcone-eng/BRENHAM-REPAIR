@@ -161,3 +161,10 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .supersede{display:block;margin-top:3px;font-size:15px;color:var(--co,#a0561c);font-weight:600}
 .supersede.sm{font-weight:400;font-size:14px;color:var(--mut)}
 .supersede s{opacity:.75}
+/* Used equipment totals */
+.usedsum{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:10px 0}
+.usedsum>div{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:12px 14px}
+.usedsum small{display:block;color:var(--mut);font-size:14px}
+.usedsum b{font:700 24px Outfit,sans-serif}
+.usedsum .tot{border-color:var(--ink)}
+@media (max-width:760px){.usedsum{grid-template-columns:1fr 1fr}}

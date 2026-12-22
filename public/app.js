@@ -224,6 +224,7 @@ async function route(keep) {
     if (page === 'statements') return await pageStatements(id);
     if (page === 'deposits') return await pageDeposits();
     if (page === 'inventory') return await pageInventory(id);
+    if (page === 'used') return id === 'new' ? pageUsedNew() : id && id !== 'sold' ? await pageUsed(Number(id)) : await pageUsedList(id);
     if (page === 'orders') return await pageOrders(id);
     if (page === 'order') return id === 'new' ? await pageOrderNew(sub ? Number(sub) : null, null) : await pageOrder(Number(id));
     location.hash = '#/';
@@ -995,6 +996,7 @@ async function pageSettings(tab) {
           <label>Card machine company<input name="cardco" value="${esc(S.card_processor ?? 'Gravity')}"></label></div>
         <div class="row"><label>Credit card fee (%)<input name="cardfee" inputmode="decimal" value="${S.card_fee_percent ?? 3}"></label>
           <label>Add the fee when the sale is over ($)<input name="cardover" inputmode="decimal" value="${S.card_fee_over ?? 500}"></label></div>
+        <label style="max-width:360px">Labor on used machines: cost per hour ($)<input name="usedrate" inputmode="decimal" value="${S.used_labor_rate ?? 95}"></label>
         <p class="hint">The fee shows as its own line on the invoice. It is never added for debit cards. Set the fee to 0 to turn it off.</p>
         <label>New customers get receipts and invoices by</label>
         <div style="margin:6px 0 10px">${checkRow(RCPT, 'rd_', S.receipt_defaults || { print: true })}</div>
@@ -1295,7 +1297,7 @@ const FORM = {
       app.settings = await PUT('/settings', {
         tags: { min: Number(f.tmin), max: Number(f.tmax) }, report_emails: f.emails.split(/[\s,;]+/).filter(Boolean),
         idle_lock_minutes: Number(f.idle), warranty_labor_rate: Number(f.rate),
-        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), card_processor: f.cardco, card_fee_percent: Number(f.cardfee), card_fee_over: Number(f.cardover), statement_defaults: { print: !!f.sd_print, text: !!f.sd_text, email: !!f.sd_email }, receipt_defaults: { print: !!f.rd_print, text: !!f.rd_text, email: !!f.rd_email }, lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
+        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), card_processor: f.cardco, card_fee_percent: Number(f.cardfee), card_fee_over: Number(f.cardover), used_labor_rate: Number(f.usedrate), statement_defaults: { print: !!f.sd_print, text: !!f.sd_text, email: !!f.sd_email }, receipt_defaults: { print: !!f.rd_print, text: !!f.rd_text, email: !!f.rd_email }, lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
       });
       startIdle(); toast('Settings saved');
     } catch (e) { $('#err').textContent = e.message; }
