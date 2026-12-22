@@ -140,3 +140,7 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .choicetiles .big{min-height:150px;font-size:30px;text-align:left;cursor:pointer;width:100%}
 @media (max-width:520px){.choicetiles{grid-template-columns:1fr}.choicetiles .big{min-height:110px}}
 .custpick{font-size:18px}
+/* Go back button on every screen */
+.backbar{margin:0 0 10px}
+.backbtn{min-height:48px;padding:0 20px;font-size:18px;font-weight:700;border-radius:12px;background:var(--card);border:2px solid var(--ink);color:var(--ink)}
+@media print{.backbar{display:none}}

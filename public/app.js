@@ -187,7 +187,13 @@ function frame(active, body) {
     <div class="top"><a href="#/">${logoBlock()}</a><div><h1>Shop system</h1><p>${esc(app.settings.shop?.address || '')}</p></div>
       <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span>${refreshBtn()}<button data-act="lock">Lock / switch person</button></div></div>
     <nav aria-label="Main">${NAV.filter(n => !n[2] || isCounter()).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
-  </div></header><main class="wrap" id="main">${body}</main>`;
+  </div></header><main class="wrap" id="main">${backBar()}${body}</main>`;
+}
+// Go back button on every screen (home gets one only when a customer is open)
+function backBar() {
+  const h = location.hash || '#/';
+  const home = h === '#/' || h === '#' || h === '';
+  return `<div class="backbar" ${home ? 'hidden' : ''}><button class="backbtn" data-act="goback" aria-label="Go back">← Back</button></div>`;
 }
 
 const loading = active => frame(active, '<p class="mut">Loading…</p>');
@@ -226,6 +232,7 @@ async function route(keep) {
     frame('', `<div class="warn c-r">${esc(e.message)}</div><a class="btnlink" href="#/">Back to home</a>`);
   }
 }
+window.addEventListener('hashchange', () => { app.navDepth = (app.navDepth || 0) + 1; });
 window.addEventListener('hashchange', route);
 
 // ---------- Counter note pop-up ----------
@@ -509,7 +516,7 @@ async function findRepairs(qv, go) {
   const out = $('#wofind'), help = $('.findhelp');
   if (!out) return;
   const my = ++findSeq;
-  if (qv.length < 2 && !(go && qv)) { out.innerHTML = ''; if (help) help.hidden = false; return; }
+  if (qv.length < 2 && !(go && qv)) { out.innerHTML = ''; if (help) help.hidden = false; if ($('.backbar')) $('.backbar').hidden = true; return; }
   try {
     const [list, custs] = await Promise.all([
       GET('/work-orders?which=search&q=' + encodeURIComponent(qv)),
@@ -547,6 +554,7 @@ async function findRepairs(qv, go) {
       html = `<p class="empty">Nobody found for "${esc(qv)}". New customer? <a href="#/customer/new">Add them</a>.</p>`;
     }
     out.innerHTML = html;
+    if ($('.backbar')) $('.backbar').hidden = false;
   } catch (e) { oops(e); }
 }
 // Customer picked on the home screen: two big tiles, Repairs or Sales
@@ -583,6 +591,7 @@ async function showCustView(v) {
   $('.findhelp') && ($('.findhelp').hidden = true);
   const c = d.c;
   const tabs = isCounter() ? `<div class="subnav" style="margin:0 0 10px"><a href="#" data-act="custview" data-v="repairs" ${v === 'repairs' ? 'aria-current="page"' : ''}>Repairs</a><a href="#" data-act="custview" data-v="sales" ${v === 'sales' ? 'aria-current="page"' : ''}>Sales</a></div>` : '';
+  if ($('.backbar')) $('.backbar').hidden = false;
   if (v === 'repairs') { out.innerHTML = tabs + custBoardHtml(d, null, true); return; }
   out.innerHTML = tabs + `<div class="custboard inline"><p class="empty">Loading…</p></div>`;
   try {
@@ -1288,3 +1297,12 @@ async function checkForUpdate() {
 setInterval(checkForUpdate, 3 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 setTimeout(checkForUpdate, 5000);
+// Back: the screen you came from; home if there is none. On home, close the open customer.
+ACT.goback = () => {
+  const h = location.hash || '#/';
+  if ((h === '#/' || h === '#' || h === '') && $('#wofind')) {
+    findSeq++; $('#wofind').innerHTML = ''; $('#tl').value = ''; $('.findhelp') && ($('.findhelp').hidden = false); $('.backbar').hidden = true; $('#tl').focus();
+    return;
+  }
+  if ((app.navDepth || 0) > 0 && history.length > 1) { app.navDepth -= 2; history.back(); } else location.hash = '#/';
+};
