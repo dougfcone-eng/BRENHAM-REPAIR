@@ -529,3 +529,17 @@ CREATE TABLE IF NOT EXISTS unit_transfers (
   created_at     timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS unit_transfers_unit ON unit_transfers(unit_id);
+
+-- Labor timer: a tech taps Start on a repair and Stop when done; the hours go on the repair
+CREATE TABLE IF NOT EXISTS labor_timers (
+  id         serial PRIMARY KEY,
+  wo_id      integer NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+  staff_id   integer NOT NULL REFERENCES staff(id) ON DELETE CASCADE,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  stopped_at timestamptz,
+  hours      numeric(6,2),
+  line_id    integer REFERENCES wo_lines(id) ON DELETE SET NULL,
+  note       text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS labor_timers_running ON labor_timers(staff_id) WHERE stopped_at IS NULL;
+CREATE INDEX IF NOT EXISTS labor_timers_wo ON labor_timers(wo_id);

@@ -173,3 +173,18 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .olddoc summary .n{margin-left:auto;font-weight:700}
 .xferbox{margin-top:14px;border:2px dashed var(--line);border-radius:14px;padding:12px 14px;background:var(--card)}
 .xferline{display:block;margin:-4px 0 8px 14px;color:var(--mut)}
+/* Labor timer and My jobs */
+.timerbar{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#fdecea;border:2px solid var(--cr);border-radius:14px;padding:10px 14px;margin:10px 0;font-size:17px}
+.timerbar a{color:inherit}
+.tclock{font:700 22px Outfit,sans-serif;margin-left:6px;font-variant-numeric:tabular-nums}
+.startbtn{background:var(--cg);color:#fff;border-color:var(--cg);min-height:56px;font-size:19px;padding:0 22px}
+.startbtn.sm2{min-height:48px;font-size:17px}
+.stopbtn{background:var(--cr);color:#fff;border-color:var(--cr);min-height:48px;font-size:17px}
+.stopbtn.big{min-height:56px;font-size:19px}
+.timerpanel{margin:4px 0 14px}
+.timerpanel .tnow{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#fdecea;border:2px solid var(--cr);border-radius:14px;padding:10px 14px;font-size:17px}
+.jobh{display:flex;gap:8px;align-items:center;margin:18px 0 8px;padding:6px 12px;border-radius:10px;background:var(--card);border-left:8px solid var(--c,var(--line))}
+.jobh span{color:var(--mut);font-size:15px}
+.jobrow{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;margin-bottom:10px}
+.jobrow .card{margin:0}
+@media (max-width:700px){.jobrow{grid-template-columns:1fr}}

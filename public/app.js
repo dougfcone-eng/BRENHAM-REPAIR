@@ -159,6 +159,8 @@ async function doLogin() {
 async function afterLogin() {
   [app.settings, app.staff] = await Promise.all([GET('/settings'), isMgr() ? GET('/staff') : GET('/staff-list')]);
   startIdle();
+  await loadMyTimer();
+  if (app.me.role === 'tech' && (!location.hash || location.hash === '#/')) { location.hash = '#/mine'; return; }
   route();
 }
 
@@ -180,14 +182,14 @@ function stopIdle() { clearInterval(idleT); }
 
 // ---------- Page frame ----------
 
-const NAV = [['#/', 'Home'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in'], ['#/sales', 'Sales', 1], ['#/customers', 'Customers'], ['#/warranty', 'Warranty'], ['#/settings', 'Settings']];
+const NAV = [['#/', 'Home'], ['#/mine', 'My jobs'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in'], ['#/sales', 'Sales', 1], ['#/customers', 'Customers'], ['#/warranty', 'Warranty'], ['#/settings', 'Settings']];
 
 function frame(active, body) {
   $('#app').innerHTML = `${practiceBar()}<header><div class="wrap">
     <div class="top"><a href="#/">${logoBlock()}</a><div><h1>Shop system</h1><p>${esc(app.settings.shop?.address || '')}</p></div>
       <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span>${refreshBtn()}<button data-act="lock">Lock / switch person</button></div></div>
     <nav aria-label="Main">${NAV.filter(n => !n[2] || isCounter()).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
-  </div></header><main class="wrap" id="main">${backBar()}${body}</main>`;
+  </div></header><main class="wrap" id="main">${timerBar()}${backBar()}${body}</main>`;
 }
 // Go back button on every screen (home gets one only when a customer is open)
 function backBar() {
@@ -209,6 +211,7 @@ async function route(keep) {
   if (keep !== true) window.scrollTo(0, 0);
   try {
     if (!page) return await pageHome();
+    if (page === 'mine') return await pageMine();
     if (page === 'repairs') return await pageBoard(id, sub);
     if (page === 'repair') return await pageRepair(Number(id));
     if (page === 'checkin') return await pageCheckin(id ? Number(id) : null);
@@ -558,7 +561,7 @@ async function pageRepair(id) {
           </div>
           <button class="pri">Save details</button>
         </form>
-        <div class="panel" style="margin-top:16px"><h3>Parts and labor</h3>
+        <div class="panel" style="margin-top:16px"><h3>Parts and labor</h3><div id="timerbox"></div>
           ${w.lines.length ? `<div class="scroll"><table class="wtbl"><thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Price</th><th>Warranty</th><th></th></tr></thead><tbody>
             ${w.lines.map(l => `<tr><td>${l.kind === 'labor' ? 'Labor: ' : ''}${l.part_no ? `<span class="mono">${esc(l.part_no)}</span> ` : ''}${esc(l.description)}</td>
               <td class="n">${l.qty}</td><td class="n">${money(l.price)}</td>
@@ -590,7 +593,8 @@ async function pageRepair(id) {
           <ul class="timeline" style="margin-top:14px">${w.events.map(e => `<li class="${e.kind === 'status' ? 'status' : ''}">${esc(e.text)}<small>${esc(e.staff_name || '')} · ${fmtWhen(e.created_at)}</small></li>`).join('')}</ul>
         </div>
       </div>
-    </div>`);  if (open && !isSawText(w.unit_text)) loadModelParts('#mpbox', [w.unit_brand, w.unit_text].filter(Boolean).join(' '), 'repair');
+    </div>`);  if (open) loadTimerBox(w.id);
+  if (open && !isSawText(w.unit_text)) loadModelParts('#mpbox', [w.unit_brand, w.unit_text].filter(Boolean).join(' '), 'repair');
 }
 
 // ---------- Check in ----------
@@ -1011,7 +1015,8 @@ async function pageSettings(tab) {
           <label>Card machine company<input name="cardco" value="${esc(S.card_processor ?? 'Gravity')}"></label></div>
         <div class="row"><label>Credit card fee (%)<input name="cardfee" inputmode="decimal" value="${S.card_fee_percent ?? 3}"></label>
           <label>Add the fee when the sale is over ($)<input name="cardover" inputmode="decimal" value="${S.card_fee_over ?? 500}"></label></div>
-        <label style="max-width:360px">Labor on used machines: cost per hour ($)<input name="usedrate" inputmode="decimal" value="${S.used_labor_rate ?? 95}"></label>
+        <div class="row"><label>Shop labor rate: customer pays per hour ($)<input name="shoprate" inputmode="decimal" value="${S.shop_labor_rate ?? 95}"></label>
+        <label>Labor on used machines: cost per hour ($)<input name="usedrate" inputmode="decimal" value="${S.used_labor_rate ?? 95}"></label></div>
         <p class="hint">The fee shows as its own line on the invoice. It is never added for debit cards. Set the fee to 0 to turn it off.</p>
         <label>New customers get receipts and invoices by</label>
         <div style="margin:6px 0 10px">${checkRow(RCPT, 'rd_', S.receipt_defaults || { print: true })}</div>
@@ -1317,7 +1322,7 @@ const FORM = {
       app.settings = await PUT('/settings', {
         tags: { min: Number(f.tmin), max: Number(f.tmax) }, report_emails: f.emails.split(/[\s,;]+/).filter(Boolean),
         idle_lock_minutes: Number(f.idle), warranty_labor_rate: Number(f.rate),
-        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), card_processor: f.cardco, card_fee_percent: Number(f.cardfee), card_fee_over: Number(f.cardover), used_labor_rate: Number(f.usedrate), statement_defaults: { print: !!f.sd_print, text: !!f.sd_text, email: !!f.sd_email }, receipt_defaults: { print: !!f.rd_print, text: !!f.rd_text, email: !!f.rd_email }, lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
+        sales_tax_rate: Number(f.taxrate), drawer_float: Number(f.float), card_processor: f.cardco, card_fee_percent: Number(f.cardfee), card_fee_over: Number(f.cardover), used_labor_rate: Number(f.usedrate), shop_labor_rate: Number(f.shoprate), statement_defaults: { print: !!f.sd_print, text: !!f.sd_text, email: !!f.sd_email }, receipt_defaults: { print: !!f.rd_print, text: !!f.rd_text, email: !!f.rd_email }, lenders: f.lenders.split('\n').map(x => x.trim()).filter(Boolean)
       });
       startIdle(); toast('Settings saved');
     } catch (e) { $('#err').textContent = e.message; }
@@ -1550,3 +1555,88 @@ ACT.xferpick = async d => {
     toast(`Moved to ${d.name}`); location.hash = '#/customer/' + d.id;
   } catch (e) { oops(e); }
 };
+
+// ---------- Labor timer ----------
+const hms = sec => { sec = Math.max(0, Math.floor(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return `${h}:${String(m).padStart(2, '0')}`; };
+const clockHtml = t => `<b class="tclock" data-start="${Date.now() - t.seconds * 1000}">${hms(t.seconds)}</b>`;
+setInterval(() => document.querySelectorAll('.tclock').forEach(el => { el.textContent = hms((Date.now() - Number(el.dataset.start)) / 1000); }), 10000);
+async function loadMyTimer() { try { app.myTimer = app.me ? await GET('/timers/mine') : null; } catch { app.myTimer = null; } }
+function timerBar() {
+  const t = app.myTimer;
+  if (!t || location.hash === '#/repair/' + t.wo_id) return '';
+  return `<div class="timerbar"><span>⏱ Your labor timer is running on <a href="#/repair/${t.wo_id}"><b>tag ${esc(t.tag_label)}</b> · ${esc(t.customer_name)} · ${esc(t.unit_text)}</a> ${clockHtml(t)}</span>
+    <button class="stopbtn" data-act="timerstop" data-id="${t.id}">Stop</button></div>`;
+}
+async function loadTimerBox(woId) {
+  let list; try { list = await GET(`/work-orders/${woId}/timers`); } catch { return; }
+  const box = $('#timerbox'); if (!box) return;
+  const running = list.filter(t => !t.stopped_at);
+  const mine = running.find(t => t.staff_id === app.me.id);
+  const logged = list.filter(t => t.stopped_at && Number(t.hours) > 0);
+  const total = logged.reduce((a, t) => a + Number(t.hours), 0);
+  box.innerHTML = `<div class="timerpanel ${mine ? 'on' : ''}">
+    ${mine ? `<div class="tnow"><span>⏱ Your timer is running ${clockHtml(mine)}</span><button class="stopbtn big" data-act="timerstop" data-id="${mine.id}">Stop labor timer</button></div>`
+      : `<button class="startbtn" data-act="timerstart" data-id="${woId}">▶ Start labor timer</button>`}
+    ${running.filter(t => t !== mine).map(t => `<p class="mut" style="margin:6px 0 0">${esc(t.staff_name)} is on it now · ${clockHtml(t)}${isMgr() ? ` <button class="sm" data-act="timerstop" data-id="${t.id}">Stop theirs</button>` : ''}</p>`).join('')}
+    ${logged.length ? `<p class="mut" style="margin:6px 0 0">Timer hours on this repair: <b>${Math.round(total * 10) / 10}</b> (${[...new Set(logged.map(t => t.staff_name))].map(esc).join(', ')})</p>` : ''}
+  </div>`;
+}
+ACT.timerstart = async d => {
+  try {
+    const r = await POST(`/work-orders/${d.id}/timer`, {});
+    if (r.stopped_other_hours) toast(`Stopped your other timer: ${r.stopped_other_hours} h added there`);
+    await loadMyTimer(); refresh();
+  } catch (e) { oops(e); }
+};
+ACT.timerstop = async d => {
+  let t = app.myTimer && app.myTimer.id === Number(d.id) ? app.myTimer : null;
+  if (!t) { try { const wo = app.cache.wo; t = wo ? (await GET(`/work-orders/${wo.id}/timers`)).find(x => x.id === Number(d.id)) : null; } catch { /* */ } }
+  if (!t) return;
+  const sec = (Date.now() - new Date(t.started_at)) / 1000;
+  const hrs = Math.max(0.1, Math.ceil(sec / 360 - 1e-9) / 10);
+  const long = sec > 10 * 3600;
+  document.querySelector('.alertpop')?.remove();
+  const el = document.createElement('div');
+  el.className = 'alertpop choicepop';
+  el.innerHTML = `<form class="choicebox" data-form="timerdone" data-id="${t.id}" role="dialog" aria-modal="true">
+    <h2 style="margin-top:0">Stop labor timer</h2>
+    <p>Tag <b>${esc(t.tag_label)}</b> · ${esc(t.customer_name)} · ${esc(t.unit_text)}<br>${esc(t.staff_name)} started ${fmtWhen(t.started_at)}. Running <b>${hms(sec)}</b>.</p>
+    ${long ? '<div class="warn c-o">This ran over 10 hours. Was it left on overnight? Fix the hours below.</div>' : ''}
+    <div class="row"><label>Hours to add<input name="hours" inputmode="decimal" value="${hrs}" required></label><label>What was done (optional)<input name="note" placeholder="e.g. Diagnose, replace carb"></label></div>
+    <p class="hint">Rounded up to the next 6 minutes. The hours go on the repair as labor. Mark it warranty there if it's warranty work.</p>
+    <div class="acts" style="justify-content:flex-start"><button class="pri" style="min-height:56px;font-size:18px">Add ${hrs} h to the repair</button><button type="button" data-act="timerclose">Keep it running</button><button type="button" data-act="timerdiscard" data-id="${t.id}">Started by mistake: throw it away</button></div></form>`;
+  document.body.appendChild(el);
+  el.querySelector('[name=hours]').addEventListener('input', e => { el.querySelector('button.pri').textContent = `Add ${e.target.value || 0} h to the repair`; });
+};
+ACT.timerclose = () => document.querySelector('.alertpop')?.remove();
+ACT.timerdiscard = async d => {
+  if (!confirm('Throw this timer away? No hours are added.')) return;
+  try { await POST(`/timers/${d.id}/stop`, { discard: true }); document.querySelector('.alertpop')?.remove(); toast('Timer thrown away'); await loadMyTimer(); refresh(); } catch (e) { oops(e); }
+};
+FORM.timerdone = async (f, form) => {
+  try {
+    const r = await POST(`/timers/${form.dataset.id}/stop`, { hours: f.hours, note: f.note });
+    document.querySelector('.alertpop')?.remove(); toast(`${r.hours} h added to the repair`); await loadMyTimer(); refresh();
+  } catch (e) { oops(e); }
+};
+
+// ---------- My jobs: the repairs assigned to me ----------
+async function pageMine() {
+  loading('#/mine');
+  const [wos] = await Promise.all([GET('/work-orders'), loadMyTimer()]);
+  const order = w => [w.promised_on && w.promised_on < today() && w.status !== 'ready' ? 0 : 1, w.promised_on || '9999', w.created_at];
+  const sort = l => l.sort((a, b) => { const x = order(a), y = order(b); return x[0] - y[0] || x[1].localeCompare(y[1]) || x[2].localeCompare(y[2]); });
+  const mine = sort(wos.filter(w => w.tech_id === app.me.id));
+  const free = sort(wos.filter(w => !w.tech_id && w.status !== 'ready'));
+  const t = app.myTimer;
+  const row = (w, take) => `<div class="jobrow">${boardCard(w)}<div class="jobacts">
+      ${t && t.wo_id === w.id ? `<button class="stopbtn" data-act="timerstop" data-id="${t.id}">Stop timer ${clockHtml(t)}</button>`
+        : take ? `<button class="pri" data-act="takejob" data-id="${w.id}">Take this job</button>` : `<button class="startbtn sm2" data-act="timerstart" data-id="${w.id}">▶ Start timer</button>`}</div></div>`;
+  const groups = BOARD.map(s => [s, mine.filter(w => w.status === s)]).filter(g => g[1].length);
+  frame('#/mine', `<div class="bar"><h2>My jobs</h2><span class="mut">${mine.length} assigned to ${esc(app.me.name)}</span></div>
+    ${groups.length ? groups.map(([s, l]) => `<h3 class="jobh ${STAT[s][1]}">${STAT[s][0]} <span>${l.length}</span></h3>${l.map(w => row(w, false)).join('')}`).join('')
+      : '<p class="empty">No repairs assigned to you right now.</p>'}
+    <h3 class="jobh" style="margin-top:24px">Not assigned yet <span>${free.length}</span></h3>
+    ${free.map(w => row(w, true)).join('') || '<p class="empty">Every open repair has a tech.</p>'}`);
+}
+ACT.takejob = async d => { try { await PATCH('/work-orders/' + d.id, { tech_id: app.me.id }); toast('It\'s yours'); refresh(); } catch (e) { oops(e); } };

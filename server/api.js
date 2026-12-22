@@ -774,7 +774,7 @@ r.get('/settings', wrap(async (_req, res) => {
   res.json(Object.fromEntries(rows.map(x => [x.key, x.value])));
 }));
 
-const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders', 'card_processor', 'statement_defaults', 'receipt_defaults', 'card_fee_percent', 'card_fee_over', 'used_labor_rate'];
+const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders', 'card_processor', 'statement_defaults', 'receipt_defaults', 'card_fee_percent', 'card_fee_over', 'used_labor_rate', 'shop_labor_rate'];
 r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
   const b = req.body || {};
   for (const key of Object.keys(b)) {
@@ -793,7 +793,7 @@ r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
       v = Object.fromEntries(Object.entries(v || {}).map(([k2, u]) => [str(k2, 40), str(u, 300)]).filter(([k2]) => k2));
       for (const u of Object.values(v)) if (u && !/^https:\/\//i.test(u)) throw new Bad('Website addresses must start with https://');
     }
-    if (key === 'warranty_labor_rate' || key === 'used_labor_rate' || key === 'idle_lock_minutes' || key === 'drawer_float') v = Math.max(0, Number(v) || 0);
+    if (key === 'warranty_labor_rate' || key === 'used_labor_rate' || key === 'shop_labor_rate' || key === 'idle_lock_minutes' || key === 'drawer_float') v = Math.max(0, Number(v) || 0);
     if (key === 'sales_tax_rate') { v = Number(v); if (!(v >= 0 && v < 20)) throw new Bad('Sales tax rate looks wrong. Type it as a percent, like 8.25.'); }
     if (key === 'card_processor') v = str(v, 40);
     if (key === 'card_fee_percent') { v = Number(v); if (!(v >= 0 && v <= 4)) throw new Bad('Card fee must be between 0 and 4 percent.'); }
@@ -947,6 +947,7 @@ r.use(require('./orders')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./modelparts')({ Bad, wrap, str, log }));
 r.use(require('./used')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./history')({ Bad, wrap, log }));
+r.use(require('./timers')({ Bad, wrap, str }));
 r.use(require('./sales')({ Bad, wrap, str, log, numOrNull, dateOrNull }));
 
 // Errors: friendly message for expected problems, plain "something went wrong" otherwise
