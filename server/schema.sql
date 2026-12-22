@@ -312,3 +312,39 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS payments_sale ON payments(sale_id);
 CREATE INDEX IF NOT EXISTS payments_pending ON payments(status) WHERE status = 'pending';
+
+-- ================= Special orders (parts a customer ordered) =================
+CREATE SEQUENCE IF NOT EXISTS special_order_number START 1001;
+CREATE TABLE IF NOT EXISTS special_orders (
+  id           serial PRIMARY KEY,
+  number       integer NOT NULL UNIQUE DEFAULT nextval('special_order_number'),
+  customer_id  integer NOT NULL REFERENCES customers(id),
+  wo_id        integer REFERENCES work_orders(id) ON DELETE SET NULL,
+  part_no      text NOT NULL DEFAULT '',
+  description  text NOT NULL,
+  qty          numeric(10,2) NOT NULL DEFAULT 1,
+  price        numeric(10,2) NOT NULL DEFAULT 0,
+  supplier     text NOT NULL DEFAULT '',
+  expected_on  date,
+  notes        text NOT NULL DEFAULT '',
+  status       text NOT NULL DEFAULT 'ordered' CHECK (status IN ('ordered','arrived','picked_up','cancelled')),
+  arrived_at   timestamptz,
+  notified_at  timestamptz,
+  notified_how text NOT NULL DEFAULT '',
+  picked_up_at timestamptz,
+  sale_id      integer REFERENCES sales(id) ON DELETE SET NULL,
+  created_by   integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS special_orders_status ON special_orders(status);
+CREATE INDEX IF NOT EXISTS special_orders_cust ON special_orders(customer_id);
+
+CREATE TABLE IF NOT EXISTS special_order_events (
+  id         serial PRIMARY KEY,
+  order_id   integer NOT NULL REFERENCES special_orders(id) ON DELETE CASCADE,
+  staff_id   integer REFERENCES staff(id) ON DELETE SET NULL,
+  text       text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS special_order_events_order ON special_order_events(order_id);

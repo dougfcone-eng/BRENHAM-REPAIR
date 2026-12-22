@@ -92,3 +92,16 @@ body.practice header{background:#3a2412}
 .ytog input:checked+span{background:var(--cp);border:2px solid var(--cp);color:#fff}
 .ytog input:focus-visible+span{outline:3px solid var(--cb)}
 .tagrow .tagin{margin-top:0}
+
+/* Special orders: pink */
+:root{--ck:light-dark(#c2186b,#ff7eb6);--ckt:light-dark(#fde4f0,#3d1a2b)}
+.c-k{--c:var(--ck);--ct:var(--ckt)}
+.card.partsin{border:3px solid var(--ck);box-shadow:0 0 0 3px var(--ckt)}
+.inflag{background:var(--ck);color:#fff !important;border-radius:6px;padding:2px 8px;font-weight:700;width:max-content}
+.ordbox{background:var(--ckt);border:2px solid var(--ck);border-left:10px solid var(--ck);border-radius:14px;padding:14px 16px;margin:0 0 18px}
+.ordstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+.ordstats a{background:var(--card);border-radius:10px;padding:10px 12px;color:var(--ink);text-decoration:none;border:1px solid var(--line)}
+.ordstats a b{font-size:24px;color:var(--ck);margin-right:4px}
+.ordstats a.hot{border:2px solid var(--cr)}.ordstats a.hot b{color:var(--cr)}
+.notify{border:3px solid var(--ck)}
+.notify .paybtns button small{display:block;font:500 14px Inter,sans-serif;margin-top:4px;color:var(--mut)}

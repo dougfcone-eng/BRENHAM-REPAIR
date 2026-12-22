@@ -299,6 +299,10 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       FROM sales s WHERE id=$1`, [id])).rows[0];
     if (s.status !== 'open' || cents(s.total - s.paid) > 0) return false;
     await c.query("UPDATE sales SET status='paid', paid_at=now() WHERE id=$1", [id]);
+    // Special orders on this sale are picked up
+    const so = (await c.query(`UPDATE special_orders SET status='picked_up', picked_up_at=now(), updated_at=now()
+      WHERE sale_id=$1 AND status IN ('ordered','arrived') RETURNING id`, [id])).rows;
+    for (const o of so) await c.query("INSERT INTO special_order_events(order_id, staff_id, text) VALUES ($1,$2,$3)", [o.id, staffId, `Paid on sale S-${s.number} and picked up`]);
     await c.query(`UPDATE items i SET on_hand = i.on_hand - x.qty, updated_at = now()
       FROM (SELECT item_id, sum(qty) AS qty FROM sale_lines WHERE sale_id=$1 AND item_id IS NOT NULL GROUP BY item_id) x WHERE i.id = x.item_id`, [id]);
     if (s.wo_id) {

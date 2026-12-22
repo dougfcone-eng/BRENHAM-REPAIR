@@ -1,8 +1,8 @@
 // Keeps the app's screens on the device so it opens fast and shows a clear
 // message when the internet is down. Shop data is never stored here.
 // (Full offline mode is a later phase.)
-const CACHE = 'br-shell-v3';
-const SHELL = ['/', '/app.js', '/sales.js', '/app.css', '/pilot.css', '/img/logo.jpg', '/img/icon-192.png', '/manifest.webmanifest'];
+const CACHE = 'br-shell-v4';
+const SHELL = ['/', '/app.js', '/sales.js', '/orders.js', '/app.css', '/pilot.css', '/img/logo.jpg', '/img/icon-192.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

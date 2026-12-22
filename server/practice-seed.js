@@ -36,9 +36,32 @@ async function seedItems() {
   }
 }
 
+async function seedOrders() {
+  if (!db.SANDBOX) return;
+  if ((await db.one('SELECT count(*)::int AS n FROM special_orders')).n > 0) return;
+  const cust = async name => (await db.one('SELECT id FROM customers WHERE name=$1', [name]))?.id;
+  const rows = [
+    ['Sample Farmer', 'PRAC-BELT-60', 'Deck belt, 60 in deck', 1, 54.99, 'Exmark', 'arrived', null],
+    ['Jordan Practice', 'PRAC-CARB-225', 'Carburetor for SRM-225', 1, 42.5, 'ECHO', 'arrived', 'text'],
+    ['Pat Example', 'PRAC-BAT-56', '56V 5.0Ah battery', 1, 299, 'EGO', 'ordered', null],
+    ['Morgan Demo', 'PRAC-SEAT', 'Suspension seat', 1, 389, 'Scag', 'ordered', null]
+  ];
+  for (const [name, part, desc, qty, price, supplier, status, told] of rows) {
+    const cid = await cust(name);
+    if (!cid) continue;
+    const o = await db.one(`INSERT INTO special_orders(customer_id, part_no, description, qty, price, supplier, status, expected_on,
+        arrived_at, notified_at, notified_how, created_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7, CURRENT_DATE + 3, CASE WHEN $7='arrived' THEN now() - interval '1 day' END,
+        CASE WHEN $8::text IS NOT NULL THEN now() - interval '20 hours' END, COALESCE($8,''), now() - interval '6 days') RETURNING id`,
+      [cid, part, desc, qty, price, supplier, status, told]);
+    await db.q('INSERT INTO special_order_events(order_id, text) VALUES ($1,$2)', [o.id, 'Ordered from ' + supplier]);
+  }
+}
+
 async function seed() {
   if (!db.SANDBOX) throw new Error('Sample data only goes in the practice copy.');
   await seedItems();
+  await seedOrders().catch(() => {});
   const have = await db.one('SELECT count(*)::int AS n FROM staff');
   if (have.n > 0) return;
 
@@ -116,7 +139,7 @@ async function seed() {
       `INSERT INTO warranty_claims(customer_id, unit_id, brand, model, serial, purchased_on, complaint, cause, correction, parts, labor_hours, amount, status, created_by)
        VALUES ($1,$2,'Toro','TimeCutter 50 in','PRAC-TC-0001',$3,'Deck belt squeals','Belt frayed','Replaced deck belt','PRAC-117-1234 Deck belt x1',1,137.99,'draft',$4)`,
       [ids[0], uid[0], units[0][4], staff.tech]);
-  });
+  });  await seedOrders().catch(() => {});
 }
 
 module.exports = { seed, PRACTICE_STAFF };

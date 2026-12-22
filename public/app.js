@@ -218,6 +218,8 @@ async function route(keep) {
     if (page === 'statements') return await pageStatements(id);
     if (page === 'deposits') return await pageDeposits();
     if (page === 'inventory') return await pageInventory(id);
+    if (page === 'orders') return await pageOrders(id);
+    if (page === 'order') return id === 'new' ? await pageOrderNew(sub ? Number(sub) : null, null) : await pageOrder(Number(id));
     location.hash = '#/';
   } catch (e) {
     if (e === STALE) return;
@@ -230,7 +232,7 @@ window.addEventListener('hashchange', route);
 
 async function pageHome() {
   loading('#/');
-  const [wos, claims] = await Promise.all([GET('/work-orders'), GET('/claims')]);
+  const [wos, claims, orders] = await Promise.all([GET('/work-orders'), GET('/claims'), GET('/orders')]);
   const n = s => wos.filter(w => w.status === s).length;
   const late = wos.filter(w => w.promised_on && w.promised_on < today() && w.status !== 'ready').length;
   const toFile = claims.filter(c => c.status === 'draft').length;
@@ -249,6 +251,7 @@ async function pageHome() {
       <p class="hint">If everything in the shop is one customer's, their repair board pops up. Picked-up repairs are hidden: tap <b>Show picked up before</b>. Nothing found? The customer may be new: tap <b>Check in a repair</b>.</p>
     </div>
     <div id="wofind" style="margin-bottom:16px"></div>
+    ${homeOrdersBox(orders)}
     <div class="home">
       ${isCounter() ? `<a class="big c-g" href="#" data-act="newsale">New sale<small>Ring up parts, equipment or service</small></a>` : ''}
       <a class="big c-b" href="#/checkin">Check in a repair<small>Customer, machine, tag number</small></a>
@@ -275,22 +278,24 @@ function boardCard(w) {
     <small>${d === 0 ? 'In today' : `In ${d} day${d === 1 ? '' : 's'}`}${w.tech_name ? ' · ' + esc(w.tech_name) : ''}${w.claim_count ? ' · Warranty' : ''}</small>
     ${late ? `<small class="late">Promised ${fmtDate(w.promised_on)}</small>` : w.promised_on ? `<small>Promised ${fmtDate(w.promised_on)}</small>` : ''}</a>`;
 }
-const boardHtml = (wos, cols = BOARD) => `<div class="board">${cols.map(s => {
+const boardHtml = (wos, cols = BOARD, orders) => `<div class="board">${cols.map(s => {
   const list = wos.filter(w => w.status === s);
   return `<section class="col ${STAT[s][1]}"><h3>${STAT[s][0]}<span>${list.length}</span></h3>${list.map(boardCard).join('') || '<p class="empty">None</p>'}</section>`;
-}).join('')}</div>`;
+}).join('')}${orders ? ordersColumn(orders) : ''}</div>`;
 
 // One customer's machines in the shop (from Find a repair)
 async function pageCustomerBoard(id) {
   loading('#/repairs');
-  const [c, wos] = await Promise.all([GET('/customers/' + id), GET('/work-orders')]);
+  const [c, wos, ords] = await Promise.all([GET('/customers/' + id), GET('/work-orders'), GET('/orders?which=customer&customer_id=' + id)]);
   const mine = wos.filter(w => w.customer_id === id);
+  const myOrders = ords.filter(o => ['ordered', 'arrived'].includes(o.status));
   const done = c.repairs.filter(w => ['picked_up', 'cancelled'].includes(w.status));
   frame('#/repairs', `<div class="bar"><h2>${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</h2>${pill(CONTACT[c.contact_pref])}${c.ag_status && AG[c.ag_status] ? pill(AG[c.ag_status]) : ''}
       <a class="btnlink" href="#/customer/${c.id}">Customer page</a><a class="btnlink" href="#/checkin/${c.id}" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in another</a></div>
     <p class="mut" style="margin-top:-6px">${esc(c.phones.map(p => fmtPhone(p.phone)).join(' · '))} · <b>${mine.length}</b> machine${mine.length === 1 ? '' : 's'} in the shop</p>
     ${agWarn(c)}
-    ${mine.length ? boardHtml(mine) : '<p class="empty">Nothing of theirs in the shop right now.</p>'}
+    ${mine.length || myOrders.length ? boardHtml(mine, BOARD, myOrders.length ? myOrders : null) : '<p class="empty">Nothing of theirs in the shop right now.</p>'}
+    <p><a class="btnlink" href="#/order/new/${c.id}">+ Special order for ${esc(c.name.split(' ')[0])}</a></p>
     ${done.length ? `<details style="margin-top:16px"><summary>Show ${done.length} picked up before</summary><div class="list" style="margin-top:8px">${done.map(w => `<a class="c-n" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div></details>` : ''}`);
 }
 
@@ -298,15 +303,16 @@ async function pageBoard(filter, sub) {
   if (filter === 'customer') return pageCustomerBoard(Number(sub));
   loading('#/repairs');
   const closed = filter === 'closed';
-  const wos = await GET('/work-orders' + (closed ? '?which=closed' : ''));
+  const [wos, orders] = await Promise.all([GET('/work-orders' + (closed ? '?which=closed' : '')), closed ? [] : GET('/orders')]);
   let body;
   if (closed) {
     body = wos.length ? `<div class="list">${wos.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div>` : '<p class="empty">No closed repairs in the last 60 days.</p>';
   } else {
-    body = boardHtml(wos, filter === 'ready' ? ['ready'] : BOARD);
+    body = boardHtml(wos, filter === 'ready' ? ['ready'] : BOARD, filter === 'ready' ? orders.filter(o => o.status === 'arrived') : orders);
   }
   frame('#/repairs', `<div class="bar"><h2>${closed ? 'Picked up (last 60 days)' : filter === 'ready' ? 'Ready for pickup' : 'Repair board'}</h2>
     <div class="subnav" style="margin:0"><a href="#/repairs" ${!filter ? 'aria-current="page"' : ''}>In the shop</a><a href="#/repairs/ready" ${filter === 'ready' ? 'aria-current="page"' : ''}>Ready</a><a href="#/repairs/closed" ${closed ? 'aria-current="page"' : ''}>Picked up</a></div>
+    <a class="btnlink" href="#/orders" style="background:var(--ck);color:#fff;border-color:var(--ck)">Special orders</a>
     <a class="btnlink" href="#/checkin" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in</a></div>${body}`);
 }
 
@@ -332,6 +338,7 @@ async function pageRepair(id) {
             `<button class="${m[1]}" data-act="status" data-s="${k}" aria-pressed="${w.status === k}">${m[0]}</button>`).join('')}</div>
           ${open ? `<div class="acts" style="justify-content:flex-start">
             ${isCounter() ? '<button class="pri" data-act="checkout">Check out and take payment</button>' : ''}
+            <a class="btnlink" href="#/order/new/${w.customer_id}" data-act="ordforwo" data-wo="${w.id}" data-cust="${w.customer_id}">Special order a part</a>
             <button data-act="pickup">Picked up (charged in Flyntlok)</button>
             ${isCounter() ? '<button data-act="cancelwo">Cancel repair</button>' : ''}</div>
             <p class="hint"><b>Check out</b> puts the parts and labor on a sale (warranty lines left off). When it's paid, the repair is marked picked up and tag ${esc(w.tag_label)} is free.</p>`
@@ -541,6 +548,7 @@ async function pageCustomer(id) {
         <div id="unitform"></div>
         <div class="acts" style="justify-content:flex-start"><button data-act="unitedit" data-id="">+ Add equipment</button></div>
       </div>
+      <div id="custorders"></div>
       <div id="custsales"></div>
       <div class="panel" style="margin-top:16px"><h3>Repairs</h3>
         ${c.repairs.length ? `<div class="list">${c.repairs.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)}</b><span>${esc(w.unit_text)} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')}</div>` : '<p class="empty">No repairs yet.</p>'}
@@ -548,6 +556,7 @@ async function pageCustomer(id) {
       ${c.claims.length ? `<div class="panel" style="margin-top:16px"><h3>Warranty claims</h3><div class="list">${c.claims.map(k => `<a class="${CLAIM[k.status][1]}" href="#/claim/${k.id}"><b>W-${k.number} · ${esc(k.brand)} ${esc(k.model)}</b>${pill(CLAIM[k.status])}</a>`).join('')}</div></div>` : ''}
     </div></div>`);
   customerSalesPanel(c);
+  customerOrdersPanel(c);
 }
 
 function unitForm(u) {

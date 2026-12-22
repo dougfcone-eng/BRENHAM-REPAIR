@@ -810,6 +810,8 @@ r.get('/export', auth.requireRole('owner'), wrap(async (req, res) => {
     payments: await db.all('SELECT * FROM payments ORDER BY id'),
     day_closes: await db.all('SELECT * FROM day_closes ORDER BY id'),
     deposits: await db.all('SELECT * FROM deposits ORDER BY id'),
+    special_orders: await db.all('SELECT * FROM special_orders ORDER BY id'),
+    special_order_events: await db.all('SELECT * FROM special_order_events ORDER BY id'),
     settings: await db.all('SELECT * FROM settings')
   };
   await log(req.staff.id, 'export');
@@ -830,6 +832,7 @@ r.get('/audit', auth.requireRole('manager'), wrap(async (_req, res) => {
     `SELECT a.*, s.name AS staff_name FROM audit_log a LEFT JOIN staff s ON s.id = a.staff_id ORDER BY a.at DESC LIMIT 300`));
 }));
 
+r.use(require('./orders')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./sales')({ Bad, wrap, str, log, numOrNull, dateOrNull }));
 
 // Errors: friendly message for expected problems, plain "something went wrong" otherwise
