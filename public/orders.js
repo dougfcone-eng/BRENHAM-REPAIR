@@ -2,7 +2,7 @@
 /* Special orders: parts a customer ordered. Tan on the board.
    Ordered -> Parts in (text or email the customer) -> Picked up. Uses app.js helpers. */
 
-const ORD = { ordered: ['Ordered', 'c-k'], arrived: ['Parts in', 'c-k'], picked_up: ['Picked up', 'c-n'], cancelled: ['Cancelled', 'c-n'] };
+const ORD = { ordered: ['On order', 'c-k'], arrived: ['Parts in', 'c-k'], picked_up: ['Picked up', 'c-n'], cancelled: ['Cancelled', 'c-n'] };
 const TOLD = { text: 'Texted', email: 'Emailed', call: 'Called', person: 'Told in person' };
 const ordNo = o => 'P-' + o.number;
 
@@ -10,7 +10,7 @@ function orderCard(o) {
   const inNow = o.status === 'arrived';
   return `<a class="card c-k ${inNow ? 'partsin' : ''}" href="#/order/${o.id}"><b><span class="tagno">${ordNo(o)}</span>${esc(o.customer_name)}</b>
     <span>${esc(o.description)}${o.qty !== 1 ? ` × ${o.qty}` : ''}${o.part_no ? ' · ' + esc(o.part_no) : ''}</span>
-    ${inNow ? `<small class="inflag">PARTS IN ${fmtDate(o.arrived_at)}</small><small>${o.notified_at ? `${TOLD[o.notified_how] || 'Told'} ${fmtWhen(o.notified_at)}` : '<b class="late">Customer not told yet</b>'}</small>`
+    ${inNow ? `<small class="inflag">${o.notified_at ? 'ON HOLD FOR PICKUP' : 'PARTS IN – CALL CUSTOMER'}</small><small>In ${fmtDate(o.arrived_at)}${o.notified_at ? ` · ${TOLD[o.notified_how] || 'Told'} ${fmtWhen(o.notified_at)}` : ' · <b class="late">not called yet</b>'}</small>`
       : `<small>Ordered ${fmtDate(o.created_at)}${o.supplier ? ' · ' + esc(o.supplier) : ''}</small>${o.expected_on ? `<small${o.expected_on < today() ? ' class="late"' : ''}>Expected ${fmtDate(o.expected_on)}</small>` : ''}`}
     ${o.wo_tag ? `<small>For repair tag ${esc(o.wo_tag)}</small>` : ''}</a>`;
 }
@@ -50,9 +50,9 @@ async function pageOrders(which) {
       <div class="subnav" style="margin:0"><a href="#/orders" ${!closed ? 'aria-current="page"' : ''}>Open</a><a href="#/orders/closed" ${closed ? 'aria-current="page"' : ''}>Picked up</a><a href="#/repairs">Repair board</a></div>
       <a class="btnlink" href="#/order/new" style="background:var(--ck);color:#fff;border-color:var(--ck)">+ New special order</a></div>
     ${closed ? `<div class="list">${list.map(row).join('') || '<p class="empty">None in the last 90 days.</p>'}</div>` : `
-      <h3>Parts in: tell the customer · ${notTold.length}</h3><div class="list" style="margin:6px 0 18px">${notTold.map(row).join('') || '<p class="empty">Everyone has been told.</p>'}</div>
-      <h3>Parts in: customer told, waiting for pickup · ${told.length}</h3><div class="list" style="margin:6px 0 18px">${told.map(row).join('') || '<p class="empty">None.</p>'}</div>
-      <h3>Ordered, not in yet · ${ordered.length}</h3><div class="list" style="margin-top:6px">${ordered.map(row).join('') || '<p class="empty">None.</p>'}</div>`}`);
+      <h3>2. Parts in – call customer · ${notTold.length}</h3><div class="list" style="margin:6px 0 18px">${notTold.map(row).join('') || '<p class="empty">Everyone has been called.</p>'}</div>
+      <h3>3. On hold for pickup (customer told) · ${told.length}</h3><div class="list" style="margin:6px 0 18px">${told.map(row).join('') || '<p class="empty">None.</p>'}</div>
+      <h3>1. On order, not in yet · ${ordered.length}</h3><div class="list" style="margin-top:6px">${ordered.map(row).join('') || '<p class="empty">None.</p>'}</div>`}`);
 }
 
 // ---------- New special order ----------
@@ -95,14 +95,16 @@ async function pageOrder(id) {
   const open = ['ordered', 'arrived'].includes(o.status);
   const msg = partsInMessage(o);
   const canText = !!o.customer_phone, canEmail = !!o.customer_email;
-  frame('#/repairs', `<div class="bar"><h2><span class="big-tag c-k">${ordNo(o)}</span>${esc(o.customer_name)}</h2>${pill(ORD[o.status])}
+  frame('#/repairs', `<div class="bar"><h2><span class="big-tag c-k">${ordNo(o)}</span>${esc(o.customer_name)}</h2>${o.status === 'arrived' ? (o.notified_at ? '<span class="pill c-k">3. On hold for pickup</span>' : '<span class="pill c-r">2. Parts in – call customer</span>') : o.status === 'ordered' ? '<span class="pill c-k">1. On order</span>' : pill(ORD[o.status])}
       <a class="btnlink" href="#/orders">All special orders or parts</a></div>
     <p class="mut" style="margin-top:-6px">Ordered ${fmtWhen(o.created_at)}${o.created_by_name ? ' by ' + esc(o.created_by_name) : ''}${o.wo_id ? ` · for <a href="#/repair/${o.wo_id}">repair tag ${esc(o.wo_tag)}</a>` : ''}</p>
     <div class="grid2"><div>
       <div class="panel"><h3>Where is it?</h3>
         <div class="status-btns">
-          <button class="c-k" data-act="ordstatus" data-s="ordered" aria-pressed="${o.status === 'ordered'}" ${open ? '' : 'disabled'}>Ordered, not in yet</button>
-          <button class="c-k" data-act="ordstatus" data-s="arrived" aria-pressed="${o.status === 'arrived'}" ${open ? '' : 'disabled'}>Parts in</button></div>
+          <button class="c-k" data-act="ordstatus" data-s="ordered" aria-pressed="${o.status === 'ordered'}" ${open ? '' : 'disabled'}>1. On order</button>
+          <button class="c-k" data-act="ordstatus" data-s="arrived" aria-pressed="${o.status === 'arrived' && !o.notified_at}" ${open ? '' : 'disabled'}>2. Parts in – call customer</button>
+          <button class="c-k" data-act="ordtold" data-how="call" aria-pressed="${o.status === 'arrived' && !!o.notified_at}" ${o.status === 'arrived' ? '' : 'disabled'}>3. On hold for pickup</button></div>
+        <p class="hint">Tap <b>2</b> when the parts come in. After you text, email or call the customer it moves to <b>3. On hold for pickup</b>.</p>
         ${open ? `<div class="acts" style="justify-content:flex-start">
             ${isCounter() ? `<button class="pri" data-act="ordringup">${o.sale_id ? 'Open the sale' : 'Ring it up'}</button>` : ''}
             <button data-act="ordstatus" data-s="picked_up">Picked up (already paid or no charge)</button>
@@ -234,7 +236,7 @@ function homeOrdersBox(orders) {
   const late = ordered.filter(o => o.expected_on && o.expected_on < today()).length;
   const line = o => `<a href="#/order/${o.id}" class="${o.status === 'arrived' && !o.notified_at ? 'c-r' : 'c-k'}"><b>${ordNo(o)} · ${esc(o.customer_name)}</b>
     <span>${esc(o.description)}${o.qty !== 1 ? ` × ${o.qty}` : ''} · ${o.status === 'arrived' ? (o.notified_at ? `${TOLD[o.notified_how] || 'Told'} ${fmtDate(o.notified_at)}` : 'in ' + fmtDate(o.arrived_at)) : o.expected_on ? 'expected ' + fmtDate(o.expected_on) : 'ordered ' + fmtDate(o.created_at)}</span>
-    ${o.status === 'arrived' && !o.notified_at ? '<span class="pill c-r">Tell them</span>' : o.status === 'arrived' ? '<span class="pill c-k">Waiting for pickup</span>' : ''}</a>`;
+    ${o.status === 'arrived' && !o.notified_at ? '<span class="pill c-r">Call customer</span>' : o.status === 'arrived' ? '<span class="pill c-k">On hold for pickup</span>' : ''}</a>`;
   const top = [...notTold, ...told].slice(0, 6);
   return `<section class="ordbox c-k">
     <div class="bar" style="margin:0 0 8px"><h3 style="margin:0 auto 0 0">Special orders</h3>

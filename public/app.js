@@ -136,7 +136,7 @@ function renderLogin(err = '') {
     $('#app').innerHTML = `${practiceBar()}<div class="login">${logoBlock()}<h1>Who's working?</h1><p>Tap your name.</p>
       ${app.practice ? `<div class="warn c-o" style="text-align:left">Practice PINs: ${app.practicePins.map(x => `<b>${esc(x.name)}</b> ${esc(x.pin)}`).join(' · ')}</div>` : ''}
       <div class="names">${app.staffList.map(x => `<button class="${esc(x.color)}" data-act="pickname" data-id="${x.id}">${esc(x.name)}</button>`).join('')}</div>
-      <button data-act="hardrefresh">↻ Refresh</button></div>`;
+      ${refreshBtn()}</div>`;
     return;
   }
   $('#app').innerHTML = `${practiceBar()}<div class="login">${logoBlock()}<h1>Hi ${esc(s.name)}</h1><p>Type your PIN.</p>
@@ -185,7 +185,7 @@ const NAV = [['#/', 'Home'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in']
 function frame(active, body) {
   $('#app').innerHTML = `${practiceBar()}<header><div class="wrap">
     <div class="top"><a href="#/">${logoBlock()}</a><div><h1>Shop system</h1><p>${esc(app.settings.shop?.address || '')}</p></div>
-      <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span><button data-act="hardrefresh" aria-label="Refresh">↻ Refresh</button><button data-act="lock">Lock / switch person</button></div></div>
+      <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span>${refreshBtn()}<button data-act="lock">Lock / switch person</button></div></div>
     <nav aria-label="Main">${NAV.filter(n => !n[2] || isCounter()).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
   </div></header><main class="wrap" id="main">${body}</main>`;
 }
@@ -296,10 +296,14 @@ async function pageHome() {
       <a class="big c-p" href="#/customers">Find a customer<small>Phone number, name or serial number</small></a>
       <a class="big c-o" href="#/warranty">Warranty claims<small><b>${toFile}</b> to submit · <b>${waiting}</b> waiting on manufacturer</small></a>
       ${isCounter() ? `<a class="big c-r" href="#/day">Close the day<small>Count the drawer, deposit bag</small></a>` : ''}
-      <a class="big c-k" href="#/orders">Special orders or parts<small>${(() => {
-        const inN = orders.filter(o => o.status === 'arrived').length, notTold = orders.filter(o => o.status === 'arrived' && !o.notified_at).length, onOrder = orders.filter(o => o.status === 'ordered').length;
-        return `<b>${inN}</b> parts in${notTold ? ` · <b style="color:var(--cr)">${notTold} not told</b>` : ''} · <b>${onOrder}</b> on order`;
-      })()}</small></a>
+      <a class="big c-k" href="#/orders">Special orders or parts${(() => {
+        const onOrder = orders.filter(o => o.status === 'ordered').length;
+        const call = orders.filter(o => o.status === 'arrived' && !o.notified_at).length;
+        const hold = orders.filter(o => o.status === 'arrived' && o.notified_at).length;
+        return `<span class="steps"><span><b>${onOrder}</b> 1. On order</span>
+          <span class="${call ? 'hot' : ''}"><b>${call}</b> 2. Parts in – call customer</span>
+          <span><b>${hold}</b> 3. On hold for pickup</span></span>`;
+      })()}</a>
       <a class="big c-n" href="#/settings">Settings<small>My PIN, add to this device, printing</small></a>
     </div>
     <div class="note">Sales are new: while we run alongside Flyntlok, ask the manager which system to ring sales up in. Cards run on the Gravity machine as now. QuickBooks sync comes next.</div>`);
@@ -1208,3 +1212,26 @@ ACT.custalertclear = async () => {
 };
 ACT.showalert = () => { const c = app.cache.boardCust; if (c) { app.alertSeen = {}; custAlert(c); } };
 ACT.findcust = async d => { findSeq++; try { await showFindBoard(Number(d.id), null, findSeq); } catch (e) { oops(e); } };
+
+// ---------- New update available ----------
+// The page loaded with this version; the server says which one is live now.
+const MY_VERSION = (document.querySelector('script[src*="app.js?v="]')?.getAttribute('src').match(/v=([0-9a-z]+)/) || [])[1] || '';
+function refreshBtn() {
+  return app.updateReady
+    ? '<button class="update-ready" data-act="hardrefresh" aria-label="Please update: a new update is available">⬆ Please update – new update available</button>'
+    : '<button data-act="hardrefresh" aria-label="Refresh">↻ Refresh</button>';
+}
+async function checkForUpdate() {
+  if (app.updateReady || !MY_VERSION) return;
+  try {
+    const r = await fetch('/version', { cache: 'no-store' });
+    const { version } = await r.json();
+    if (version && version !== MY_VERSION) {
+      app.updateReady = true;
+      document.querySelectorAll('[data-act=hardrefresh]').forEach(b => { b.outerHTML = refreshBtn(); });
+    }
+  } catch { /* offline: try again later */ }
+}
+setInterval(checkForUpdate, 3 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+setTimeout(checkForUpdate, 5000);

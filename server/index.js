@@ -53,6 +53,8 @@ const indexHtml = require('fs').readFileSync(path.join(__dirname, '..', 'public'
   .replace(/\?v=[0-9a-z]+/g, '?v=' + VERSION);
 const sendIndex = (_req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.type('html').send(indexHtml); };
 app.get(['/', '/index.html'], sendIndex);
+// The app asks this now and then: a different answer means a new update is out
+app.get('/version', (_req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json({ version: VERSION }); });
 
 app.use(express.static(path.join(__dirname, '..', 'public'), {
   index: false,

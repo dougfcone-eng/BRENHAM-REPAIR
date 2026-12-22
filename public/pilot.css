@@ -118,3 +118,12 @@ body.practice header{background:#3a2412}
 .convert .big-btn{min-height:60px;font-size:20px;padding:0 26px}
 .card[data-hit]{outline:4px solid var(--ink);outline-offset:2px}
 .custboard.inline{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:14px;margin-top:4px}
+/* Special orders tile: the three steps */
+.big .steps{display:grid;gap:4px;margin-top:8px;font:500 16px/1.3 Inter,sans-serif;color:var(--ink)}
+.big .steps span{background:var(--card);border-radius:8px;padding:5px 10px;border:1px solid var(--line)}
+.big .steps b{display:inline-block;min-width:1.6em;color:var(--ck);font-size:18px}
+.big .steps span.hot{border:2px solid var(--cr);font-weight:700}.big .steps span.hot b{color:var(--cr)}
+/* Refresh button when a new update is out */
+button.update-ready{background:var(--cg) !important;color:#fff !important;border-color:var(--cg) !important;font-weight:700;animation:updpulse 2s ease-in-out infinite}
+@keyframes updpulse{50%{box-shadow:0 0 0 6px rgba(29,125,44,.35)}}
+@media (prefers-reduced-motion:reduce){button.update-ready{animation:none}}
