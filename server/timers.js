@@ -15,13 +15,16 @@ module.exports = function timerRoutes({ Bad, wrap, str, log }) {
     extract(epoch FROM (COALESCE(t.stopped_at, now()) - t.started_at)) AS seconds`;
   const FROM = 'FROM labor_timers t JOIN staff s ON s.id = t.staff_id JOIN work_orders w ON w.id = t.wo_id JOIN customers c ON c.id = w.customer_id';
 
-  // A timer left running stops at 5:00 PM Central (the next 5 PM after it was started)
+  // A timer left running stops at closing time that day, Central: 5:00 PM, or noon on Saturday.
+  // One started after closing stops at midnight that night.
   async function sweep() {
-    const due = await db.all(`SELECT t.*, extract(epoch FROM (x.cutoff - t.started_at)) / 3600 AS cut_hours FROM labor_timers t,
-      LATERAL (SELECT CASE WHEN s.at <= t.started_at THEN s.at + interval '1 day' ELSE s.at END AS cutoff
-        FROM (SELECT (((t.started_at AT TIME ZONE 'America/Chicago')::date + time '17:00') AT TIME ZONE 'America/Chicago') AS at) s) x
+    const due = await db.all(`SELECT t.*, extract(epoch FROM (x.cutoff - t.started_at)) / 3600 AS cut_hours, x.why FROM labor_timers t,
+      LATERAL (SELECT (t.started_at AT TIME ZONE 'America/Chicago')::date AS d) d,
+      LATERAL (SELECT ((d.d + CASE WHEN extract(isodow FROM d.d) = 6 THEN time '12:00' ELSE time '17:00' END) AT TIME ZONE 'America/Chicago') AS at) cl,
+      LATERAL (SELECT CASE WHEN cl.at > t.started_at THEN cl.at ELSE ((d.d + 1)::timestamp AT TIME ZONE 'America/Chicago') END AS cutoff,
+                      CASE WHEN cl.at <= t.started_at THEN 'midnight' WHEN extract(isodow FROM d.d) = 6 THEN 'noon Saturday' ELSE '5:00 PM' END AS why) x
       WHERE t.stopped_at IS NULL AND x.cutoff <= now()`);
-    for (const t of due) await db.tx(c => stop(c, t, t.staff_id, Number(t.cut_hours), '', false, true));
+    for (const t of due) await db.tx(c => stop(c, t, t.staff_id, Number(t.cut_hours), '', false, t.why));
     return due.length;
   }
   setInterval(() => sweep().catch(e => console.error('timer sweep', e.message)), 60 * 1000).unref();
@@ -42,10 +45,10 @@ module.exports = function timerRoutes({ Bad, wrap, str, log }) {
         lineId = (await c.query(`INSERT INTO wo_lines(wo_id, kind, part_no, description, qty, price, warranty) VALUES ($1,'labor','',$2,$3,$4,false) RETURNING id`,
           [t.wo_id, `Shop labor (${name})${note ? ': ' + note : ''}`.slice(0, 300), h, rate])).rows[0].id;
       }
-      await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)", [t.wo_id, staffId, `Labor timer: ${h} hour${h === 1 ? '' : 's'} added${note ? ' (' + note + ')' : ''}${auto ? '. It was still running at 5:00 PM, so it stopped on its own' : ''}`]);
+      await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)", [t.wo_id, staffId, `Labor timer: ${h} hour${h === 1 ? '' : 's'} added${note ? ' (' + note + ')' : ''}${auto ? `. It was still running at ${auto === 'midnight' ? 'midnight' : 'closing time (' + auto + ')'}, so it stopped on its own` : ''}`]);
       await c.query('UPDATE work_orders SET updated_at=now() WHERE id=$1', [t.wo_id]);
     }
-    await c.query(`UPDATE labor_timers SET stopped_at=${auto ? "started_at + make_interval(secs => $5 * 3600)" : 'now()'}, hours=$2, line_id=$3, note=$4 WHERE id=$1`,
+    await c.query(`UPDATE labor_timers SET stopped_at=${auto ? "started_at + make_interval(secs => $5::float8 * 3600)" : 'now()'}, hours=$2, line_id=$3, note=$4 WHERE id=$1`,
       auto ? [t.id, h, lineId, note, hours] : [t.id, h, lineId, note]);
     return h;
   }
