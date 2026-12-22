@@ -107,7 +107,9 @@ async function login(req, res) {
   if (s.locked_until && new Date(s.locked_until) > new Date()) {
     return res.status(423).json({ error: `Locked after ${MAX_FAILS} wrong PINs. Try again in a few minutes, or ask a manager.` });
   }
-  if (!validPin(pin) || !checkPin(pin, s.pin_hash)) {
+  // Practice copy only: no PIN needed (fake data). The real system always checks the PIN.
+  const noPin = require('./db').SANDBOX;
+  if (!noPin && (!validPin(pin) || !checkPin(pin, s.pin_hash))) {
     noteFailure(ip);
     const fails = s.failed_pins + 1;
     const lock = fails >= MAX_FAILS;

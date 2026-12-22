@@ -134,7 +134,7 @@ function renderLogin(err = '') {
   const s = app.staffList.find(x => x.id === L.id);
   if (!s) {
     $('#app').innerHTML = `${practiceBar()}<div class="login">${logoBlock()}<h1>Who's working?</h1><p>Tap your name.</p>
-      ${app.practice ? `<div class="warn c-o" style="text-align:left">Practice PINs: ${app.practicePins.map(x => `<b>${esc(x.name)}</b> ${esc(x.pin)}`).join(' · ')}</div>` : ''}
+      ${app.practice ? `<div class="warn c-o" style="text-align:left"><b>Practice copy: no PIN needed.</b> Tap a name to sign in. Pick a Manager, Counter or Tech name to see what each can do. The real shop system still asks for a PIN.</div>` : ''}
       <div class="names">${app.staffList.map(x => `<button class="${esc(x.color)}" data-act="pickname" data-id="${x.id}">${esc(x.name)}</button>`).join('')}</div>
       ${refreshBtn()}</div>`;
     return;
@@ -1017,7 +1017,13 @@ const ACT = {
     try { const r = await navigator.serviceWorker?.getRegistration(); await r?.update(); } catch { /* still reload */ }
     location.reload();
   },
-  pickname: d => { app.login = { id: d.id ? Number(d.id) : null, pin: '' }; renderLogin(); },
+  pickname: async d => {
+    app.login = { id: d.id ? Number(d.id) : null, pin: '' };
+    if (app.practice && app.login.id) { // practice copy: tap your name, no PIN
+      try { app.me = await POST('/login', { staff_id: app.login.id, pin: '' }); return afterLogin(); } catch (e) { return renderLogin(e.message); }
+    }
+    renderLogin();
+  },
   pin: d => { if (app.login.pin.length < 6) app.login.pin += d.n; renderLogin(); if (app.login.pin.length === 6) doLogin(); },
   pinback: () => { app.login.pin = app.login.pin.slice(0, -1); renderLogin(); },
   pingo: () => doLogin(),
