@@ -74,7 +74,7 @@ function drawReceipt(doc, s, shop, signature) {
       const kv = (k, v) => { if (!v) return; doc.font('Helvetica-Bold').fontSize(10.5).text(k + ': ', 54, doc.y, { continued: true, width: 504 }).font('Helvetica').text(String(v)); };
       kv('Machine', [w.unit_brand && !String(w.unit_text).includes(w.unit_brand) ? w.unit_brand : '', w.unit_text].filter(Boolean).join(' '));
       kv('Serial number', w.serial);
-      kv('Bar', w.bar_size || w.bar_serial ? [w.bar_size && w.bar_size + ' in', w.bar_serial && 'serial ' + w.bar_serial].filter(Boolean).join(', ') : '');
+      kv('Bar', w.bar_size || w.bar_serial ? [w.bar_size && w.bar_size + ' in', w.bar_pitch && w.bar_pitch.replace('LP', ' low profile') + ' pitch', w.bar_gauge && w.bar_gauge + ' gauge', w.bar_serial && 'serial ' + w.bar_serial].filter(Boolean).join(', ') : '');
       kv('Battery serial numbers', (w.battery_serials || '').split('\n').filter(Boolean).join(', '));
       kv('Hour meter', w.hours);
       kv('Checked in', fmtWhen(w.created_at));
@@ -181,7 +181,7 @@ function ticket(w, shop) {
     header(doc, shop, `Repair ticket · tag ${w.tag_label}`, `Repair #${w.number} · checked in ${fmtWhen(w.created_at)}`);
     const pairs = [['Customer', w.customer_name], ['Phone', fmtPhone(w.customer_phone)], ['Machine', w.unit_text], ['Serial', w.serial], ['Runs on', { gas: 'Gas', battery: 'Battery', electric: 'Electric' }[w.power] || ''], ['Hour meter', w.hours],
       ['Used for', w.use_type === 'commercial' ? 'Commercial' : w.use_type === 'home' ? 'Homeowner' : ''],
-      ['Bar', w.bar_size || w.bar_serial ? [w.bar_size && w.bar_size + ' in', w.bar_serial && 'serial ' + w.bar_serial].filter(Boolean).join(', ') : ''],
+      ['Bar', w.bar_size || w.bar_serial ? [w.bar_size && w.bar_size + ' in', w.bar_pitch && w.bar_pitch.replace('LP', ' low profile') + ' pitch', w.bar_gauge && w.bar_gauge + ' gauge', w.bar_serial && 'serial ' + w.bar_serial].filter(Boolean).join(', ') : ''],
       ['Batteries', (w.battery_serials || '').split('\n').filter(Boolean).join(', ')],
       ['Promised by', fmtDate(w.promised_on)], ['Estimate', w.estimate != null ? money(w.estimate) : '']].filter(p => p[1]);
     for (const [k, v] of pairs) {

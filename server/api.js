@@ -502,7 +502,9 @@ const machineExtras = (b, cur = {}) => {
   const power = b.power !== undefined ? (['gas', 'electric', 'battery'].includes(b.power) ? b.power : '') : cur.power || '';
   const use = b.use_type !== undefined ? (['home', 'commercial'].includes(b.use_type) ? b.use_type : '') : cur.use_type || '';
   const batt = b.battery_serials !== undefined ? String(b.battery_serials || '').split(/[\n,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean).slice(0, 12).join('\n').slice(0, 600) : cur.battery_serials || '';
-  return { power, use_type: use, bar_size: pick('bar_size', 20), bar_serial: pick('bar_serial', 60).toUpperCase(), battery_serials: batt, hours: pick('hours', 20) };
+  const bp = b.bar_pitch !== undefined ? (['1/4', '3/8LP', '.325', '3/8', '.404'].includes(b.bar_pitch) ? b.bar_pitch : '') : cur.bar_pitch || '';
+  const bg = b.bar_gauge !== undefined ? (['.043', '.050', '.058', '.063'].includes(b.bar_gauge) ? b.bar_gauge : '') : cur.bar_gauge || '';
+  return { bar_pitch: bp, bar_gauge: bg, power, use_type: use, bar_size: pick('bar_size', 20), bar_serial: pick('bar_serial', 60).toUpperCase(), battery_serials: batt, hours: pick('hours', 20) };
 };
 
 r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
@@ -519,7 +521,7 @@ r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
     if (!u) throw new Bad('That machine is not on this customer.');
     unitText = unitText || [u.brand, u.model || u.description].filter(Boolean).join(' ');
     serial = serial || u.serial;
-    for (const k of ['power', 'bar_size', 'bar_serial', 'battery_serials', 'use_type']) if (b[k] === undefined || b[k] === '') b[k] = u[k];
+    for (const k of ['power', 'bar_size', 'bar_serial', 'bar_pitch', 'bar_gauge', 'battery_serials', 'use_type']) if (b[k] === undefined || b[k] === '') b[k] = u[k];
   } else if (b.save_unit && (unitText || serial)) {
     const x0 = machineExtras(b);
     const u = await db.one('INSERT INTO units(customer_id, brand, model, serial, power, bar_size, bar_serial, battery_serials, use_type) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
@@ -539,8 +541,8 @@ r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
     throw e;
   }
   const x = machineExtras(b);
-  await db.q('UPDATE work_orders SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, hours=$6, use_type=$7 WHERE id=$1', [w.id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.hours, x.use_type]);
-  if (unitId) await db.q('UPDATE units SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, use_type=$6 WHERE id=$1', [unitId, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.use_type]);
+  await db.q('UPDATE work_orders SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, hours=$6, use_type=$7, bar_pitch=$8, bar_gauge=$9 WHERE id=$1', [w.id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.hours, x.use_type, x.bar_pitch, x.bar_gauge]);
+  if (unitId) await db.q('UPDATE units SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, use_type=$6, bar_pitch=$7, bar_gauge=$8 WHERE id=$1', [unitId, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.use_type, x.bar_pitch, x.bar_gauge]);
   await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status','Checked in')", [w.id, req.staff.id]);
   await log(req.staff.id, 'wo_add', `#${w.number} tag ${w.tag_label}`);
   res.json(w);
@@ -588,8 +590,8 @@ r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
     throw e;
   }
   const x = machineExtras(b, cur);
-  await db.q('UPDATE work_orders SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, hours=$6, use_type=$7 WHERE id=$1', [id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.hours, x.use_type]);
-  if (cur.unit_id) await db.q('UPDATE units SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, use_type=$6 WHERE id=$1', [cur.unit_id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.use_type]);
+  await db.q('UPDATE work_orders SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, hours=$6, use_type=$7, bar_pitch=$8, bar_gauge=$9 WHERE id=$1', [id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.hours, x.use_type, x.bar_pitch, x.bar_gauge]);
+  if (cur.unit_id) await db.q('UPDATE units SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, use_type=$6, bar_pitch=$7, bar_gauge=$8 WHERE id=$1', [cur.unit_id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.use_type, x.bar_pitch, x.bar_gauge]);
   if (status !== cur.status) {
     await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",
       [id, req.staff.id, STATUS_NAMES[status] + (status === 'picked_up' ? ` (tag ${curLabel} is free again)` : '')]);
@@ -694,7 +696,7 @@ r.post('/claims', auth.requireRole('tech'), wrap(async (req, res) => {
       brand: u?.brand || '', model: u?.model || w.unit_text, serial: w.serial || u?.serial || '',
       purchased_on: u?.purchased_on || null, complaint: w.problem,
       notes: [w.hours && `Hour meter: ${w.hours}`, w.use_type && `Use: ${w.use_type === 'commercial' ? 'Commercial' : 'Homeowner'}`,
-        w.power && `Power: ${w.power}`, w.bar_size && `Bar: ${w.bar_size} in${w.bar_serial ? ', serial ' + w.bar_serial : ''}`,
+        w.power && `Power: ${w.power}`, w.bar_size && `Bar: ${w.bar_size} in${w.bar_pitch ? ', ' + w.bar_pitch.replace('LP', ' low profile') + ' pitch' : ''}${w.bar_gauge ? ', ' + w.bar_gauge + ' gauge' : ''}${w.bar_serial ? ', serial ' + w.bar_serial : ''}`,
         w.battery_serials && `Battery serials: ${w.battery_serials.split('\n').join(', ')}`].filter(Boolean).join('\n'),
       parts: parts.map(l => `${l.part_no ? l.part_no + ' ' : ''}${l.description} x${l.qty}`).join('\n'),
       labor_hours: hours,

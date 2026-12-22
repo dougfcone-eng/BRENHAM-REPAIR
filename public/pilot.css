@@ -155,3 +155,6 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .cofsteps{font-size:17px;line-height:1.7;padding-left:22px}
 .mxline{font-size:17px;margin:-2px 0 12px;padding:8px 12px;background:var(--cbt,#eef3ff);border-radius:10px}
 .mx h4{margin:0}
+.chainrow{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card);font-size:16px}
+.chainhint{margin:6px 0 10px}
+.mx [hidden]{display:none!important}

@@ -147,7 +147,10 @@ function renderSale(s, payWith) {
       </div>
       <div class="panel" style="margin-top:16px"><h3>2. What they're buying</h3>
         ${open ? `<label>Scan a barcode, or type a part number or name<input id="itemq" data-act-input="itemfind" autocomplete="off" placeholder="Part #, barcode or name" enterkeyhint="search"></label>
-          <div id="itemresults" class="pick"></div>` : ''}
+          <div id="itemresults" class="pick"></div>
+          <details class="chainfind" style="margin-top:8px"><summary><b>Find a chain</b> (STIHL or ECHO)</summary>
+            <label style="margin-top:6px">Saw and bar size<input id="chainq" data-act-input="chainfind" autocomplete="off" placeholder='e.g. MS 271 18 or CS-590 20"'></label>
+            <div id="chainres"></div></details>` : ''}
         ${s.lines.length ? `<div class="scroll"><table class="wtbl saletbl"><thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Price each</th><th class="n">Total</th>${open ? '<th></th>' : ''}</tr></thead><tbody>${lines}</tbody></table></div>
           ${discount > 0 ? `<p class="hint">Below list price by ${money(discount)} in all.</p>` : ''}` : '<p class="empty">Nothing on the sale yet.</p>'}
         ${open ? `<details style="margin-top:10px"><summary><b>Add something not in the list</b></summary>
@@ -710,3 +713,28 @@ function showChange(change, handed) {
   el.querySelector('.chgdone').focus();
 }
 ACT.changedone = () => document.querySelector('.changepop')?.remove();
+// Find a chain on a sale: "MS 271 18" -> chain; adds from inventory when it is there
+async function saleChainFind(q) {
+  const out = $('#chainres'); if (!out) return;
+  const bar = (q.match(/(?:^|\s)(1[0-9]|2[0-9]|3[0-6])\s*(?:"|in\b|inch)?\s*$/i) || [])[1] || '';
+  const text = bar ? q.replace(/(1[0-9]|2[0-9]|3[0-6])\s*(?:"|in\b|inch)?\s*$/i, '') : q;
+  if (!q.trim()) { out.innerHTML = ''; return; }
+  if (!bar) { out.innerHTML = '<p class="hint">Add the bar size at the end, like <b>MS 271 18</b>.</p>'; return; }
+  const f = chainFind(text, bar);
+  if (!f.rows.length) { out.innerHTML = `<p class="hint">No STIHL or ECHO chain on our list for that. Count the drive links on the old chain.</p>`; return; }
+  out.innerHTML = `<p class="hint" style="margin:4px 0">${f.exact ? `For the <b>${esc(f.model)}</b> with a ${f.bar} in bar:` : `Chains for a ${f.bar} in bar${f.model ? ` (${esc(f.model)} not on our list: check pitch and gauge on the bar)` : ''}:`}</p>
+    <div class="list">${f.rows.map(r => `<div class="chainrow"><span><b class="mono">${esc(chainPart(r))}</b> · ${esc(r.chain)} · <b>${r.dl}</b> drive links · ${esc(r.pitch)} pitch · <b>${esc(r.gauge)}</b> gauge${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</span>
+      <button class="sm pri" data-act="salechainadd" data-pn="${esc(chainPart(r))}" data-desc="${esc(chainLabel(r))}">Add</button></div>`).join('')}</div>`;
+}
+document.addEventListener('input', e => { if (e.target.dataset.actInput === 'chainfind') saleChainFind(e.target.value); });
+ACT.salechainadd = async d => {
+  try {
+    const it = await findItemByPart(d.pn);
+    if (it) { await ACT.additem({ id: it.id }); toast('Added ' + it.description); return; }
+    const price = prompt(`${d.desc}\n\nNot in inventory. Price each ($):`);
+    if (price === null) return;
+    if (!(Number(price) > 0)) return toast('Type the price, like 24.99');
+    const s = await saveSale(() => POST(`/sales/${app.cache.sale.id}/lines`, { kind: 'part', part_no: d.pn, description: d.desc, qty: 1, price: Number(price), taxable: true }));
+    if (s) toast('Chain added');
+  } catch (e) { oops(e); }
+};

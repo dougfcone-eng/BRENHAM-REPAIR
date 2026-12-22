@@ -317,7 +317,7 @@ function cardOnFilePanel(c) {
 
 // Chainsaw bar, batteries, hour meter, use. x = repair or machine on file.
 const isSawText = t => /chain ?saw|\bsaw\b|\bMS ?\d|\bMSA ?\d|\bCS-? ?\d|\bDCS-? ?\d|\bCSX\d|pole ?saw|\bPPF|\bHT-? ?\d/i.test(t || '');
-function machineExtrasHtml(x = {}, unitText = '') {
+function machineExtrasHtml(x = {}, unitText = '', addable = false) {
   const saw = !!(x.bar_size || x.bar_serial) || isSawText(unitText);
   const batt = x.power === 'battery' || x.power === 'electric';
   const opt = (v, t, cur) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${t}</option>`;
@@ -326,14 +326,42 @@ function machineExtrasHtml(x = {}, unitText = '') {
       <label>Hour meter (if it has one)<input name="hours" inputmode="decimal" value="${esc(x.hours || '')}" placeholder="e.g. 412"></label>
       <label>Used for<select name="use_type">${opt('', 'Pick one', x.use_type || '')}${opt('home', 'Homeowner', x.use_type)}${opt('commercial', 'Commercial / business', x.use_type)}</select></label></div>
     <label class="chk"><input type="checkbox" name="is_saw" data-act-change="mxsaw" ${saw ? 'checked' : ''}> Chainsaw or pole saw</label>
-    <div class="row mxsaw" ${saw ? '' : 'hidden'}><label>Bar size (inches)<input name="bar_size" inputmode="decimal" value="${esc(x.bar_size || '')}" placeholder="e.g. 18"></label>
-      <label>Bar serial number<input name="bar_serial" value="${esc(x.bar_serial || '')}" autocapitalize="characters" placeholder="Stamped on the bar"></label></div>
+    <div class="mxsaw" ${saw ? '' : 'hidden'}>
+      <div class="row"><label>Bar size (inches)<input name="bar_size" inputmode="decimal" value="${esc(x.bar_size || '')}" placeholder="e.g. 18" data-act-input="chainhint"></label>
+        <label>Pitch (stamped on the bar)<select name="bar_pitch" data-act-change="chainhint">${opt('', 'Not sure', x.bar_pitch || '')}${opt('3/8LP', '3/8" low profile', x.bar_pitch)}${opt('.325', '.325"', x.bar_pitch)}${opt('3/8', '3/8"', x.bar_pitch)}${opt('.404', '.404"', x.bar_pitch)}${opt('1/4', '1/4"', x.bar_pitch)}</select></label>
+        <label>Gauge (stamped on the bar)<select name="bar_gauge" data-act-change="chainhint">${opt('', 'Not sure', x.bar_gauge || '')}${opt('.043', '.043"', x.bar_gauge)}${opt('.050', '.050"', x.bar_gauge)}${opt('.058', '.058"', x.bar_gauge)}${opt('.063', '.063"', x.bar_gauge)}</select></label>
+        <label>Bar serial number<input name="bar_serial" value="${esc(x.bar_serial || '')}" autocapitalize="characters" placeholder="Stamped on the bar"></label></div>
+      <div class="chainhint" data-unit="${esc(unitText)}">${chainHintHtml(unitText, x.bar_size, x.bar_pitch, x.bar_gauge, addable)}</div></div>
     <label class="mxbatt" ${batt ? '' : 'hidden'}>Battery serial numbers (one per line)<textarea name="battery_serials" rows="3" autocapitalize="characters" placeholder="Take the battery out: the serial is on the label underneath">${esc(x.battery_serials || '')}</textarea></label>
   </div>`;
 }
+// Chain suggestion from the saw model + bar size, pitch and gauge (chains.js)
+function chainHintHtml(unitText, bar, pitch, gauge, addable) {
+  if (!bar) return '<p class="hint" style="margin:0">Type the bar size and the matching chain shows here.</p>';
+  const f = chainFind(unitText, bar, pitch, gauge);
+  if (!f.rows.length) return `<p class="hint" style="margin:0">No STIHL or ECHO chain on our list for a ${esc(String(bar))} in bar${pitch || gauge ? ' with that pitch and gauge' : ''}. Count the drive links on the old chain.</p>`;
+  return `<p class="hint" style="margin:0 0 4px"><b>${f.exact ? `Chain for this ${esc(f.model)}:` : `Chains for a ${f.bar} in ${f.brand || ''} bar${f.model ? ` (${esc(f.model)} not on our list)` : ''}${pitch || gauge ? '' : ': pick the pitch and gauge to narrow it'}:`}</b></p>
+    <div class="list">${f.rows.map(r => `<div class="chainrow"><span><b class="mono">${esc(chainPart(r))}</b> · ${esc(r.chain)} · <b>${r.dl}</b> drive links · ${esc(r.pitch)} pitch · <b>${esc(r.gauge)}</b> gauge${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</span>
+      ${addable ? `<button type="button" class="sm pri" data-act="chainadd" data-pn="${esc(chainPart(r))}" data-desc="${esc(chainLabel(r))}">Add to repair</button>` : ''}</div>`).join('')}</div>`;
+}
+function refreshChainHint(el) {
+  const mx = el.closest('.mx'); if (!mx) return;
+  const box = mx.querySelector('.chainhint'); if (!box) return;
+  const form = mx.closest('form');
+  const unit = form?.querySelector('[name=unit_text]')?.value || box.dataset.unit || '';
+  const brand = form?.querySelector('[name=brand]')?.value || '';
+  box.innerHTML = chainHintHtml(`${brand} ${unit}`, mx.querySelector('[name=bar_size]').value, mx.querySelector('[name=bar_pitch]').value, mx.querySelector('[name=bar_gauge]').value, !!app.cache.wo && /^#\/repair\//.test(location.hash));
+}
+// Add a chain to the repair: price and stock from inventory when it is there
+async function findItemByPart(pn) {
+  const norm = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const items = await GET('/items?q=' + encodeURIComponent(pn));
+  return items.find(i => norm(i.part_no) === norm(pn) || norm(i.barcode) === norm(pn)) || null;
+}
+
 function machineExtrasText(x) {
   return [x.power && { gas: 'Gas', battery: 'Battery', electric: 'Electric' }[x.power], x.use_type && (x.use_type === 'commercial' ? 'Commercial use' : 'Homeowner use'),
-    x.hours && `${esc(x.hours)} hours`, x.bar_size && `${esc(x.bar_size)} in bar${x.bar_serial ? ' · bar serial ' + esc(x.bar_serial) : ''}`,
+    x.hours && `${esc(x.hours)} hours`, x.bar_size && `${esc(x.bar_size)} in bar${x.bar_pitch ? ' ' + esc(x.bar_pitch.replace('LP', ' LP')) : ''}${x.bar_gauge ? ' ' + esc(x.bar_gauge) : ''}${x.bar_serial ? ' · bar serial ' + esc(x.bar_serial) : ''}`,
     !x.bar_size && x.bar_serial && `bar serial ${esc(x.bar_serial)}`,
     x.battery_serials && `Batteries: <b>${x.battery_serials.split('\n').map(esc).join(', ')}</b>`].filter(Boolean).join(' · ');
 }
@@ -482,7 +510,7 @@ async function pageRepair(id) {
         </div>
         <form class="panel form" data-form="wo" style="margin-top:16px;max-width:none"><h3>Details</h3>
           <div class="row"><label>Machine<input name="unit_text" value="${esc(w.unit_text)}"></label><label>Serial number<input name="serial" value="${esc(w.serial)}" autocapitalize="characters"></label></div>
-          ${machineExtrasHtml(w, w.unit_text)}
+          ${machineExtrasHtml(w, w.unit_text, true)}
           <label>Problem the customer told us<textarea name="problem">${esc(w.problem)}</textarea></label>
           <label>Work done (prints on the invoice)<textarea name="work_done" rows="3" placeholder="e.g. Replaced deck belt and idler pulley, sharpened blades, changed oil and filter, test cut OK.">${esc(w.work_done || '')}</textarea></label>
           <div class="row" style="margin-top:10px">
@@ -1268,6 +1296,8 @@ document.addEventListener('input', e => {
     const qv = e.target.value.trim();
     searchT = setTimeout(() => findRepairs(qv, false), 250);
   }
+  if (t === 'chainhint') refreshChainHint(e.target);
+  if (t === 'mxguess') { const b = $('#mxbox [name=bar_size]'); if (b) refreshChainHint(b); }
   if (t === 'mxguess' && isSawText(e.target.value)) {
     const cb = $('#mxbox [name=is_saw]');
     if (cb && !cb.checked) { cb.checked = true; $('#mxbox .mxsaw').hidden = false; }
@@ -1313,6 +1343,7 @@ document.addEventListener('change', async e => {
     const u = (app.cache.checkin?.c?.units || []).find(x => x.id === Number(e.target.value));
     $('#mxbox').innerHTML = machineExtrasHtml(u || {}, u ? [u.brand, u.model, u.description].join(' ') : '');
   }
+  if (t === 'chainhint') refreshChainHint(e.target);
   if (t === 'mxsaw') e.target.closest('.mx').querySelector('.mxsaw').hidden = !e.target.checked;
   if (t === 'mxpower') e.target.closest('.mx').querySelector('.mxbatt').hidden = !['battery', 'electric'].includes(e.target.value);
   if (t === 'tagcheck') checkTagBox();
@@ -1395,3 +1426,11 @@ ACT.goback = () => {
 ACT.cofform = () => { const c = app.cache.cust; const nm = c.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, ''); sendPdf(`/api/customers/${c.id}/card-form.pdf`, `Card-on-file-${nm}.pdf`, { name: c.name, phone: c.phones[0]?.phone, email: c.email, pref: c.contact_pref }); };
 ACT.cofremove = async () => { if (!confirm('Remove the card on file? Also remove the card in Gravity.')) return; try { await api('PUT', `/customers/${app.cache.cust.id}/card-on-file`, { remove: true }); toast('Card on file removed'); refresh(); } catch (e) { oops(e); } };
 FORM.cofsave = async f => { try { await api('PUT', `/customers/${app.cache.cust.id}/card-on-file`, f); toast('Card on file saved'); refresh(); } catch (e) { oops(e); } };
+ACT.chainadd = async d => {
+  try {
+    const it = await findItemByPart(d.pn);
+    await POST(`/work-orders/${app.cache.wo.id}/lines`, { kind: 'part', part_no: it ? it.part_no : d.pn, description: it ? it.description : d.desc, qty: 1, price: it ? it.price : 0 });
+    toast(it ? `Added ${it.description}` : 'Added. Not in inventory: type the price on the line.');
+    refresh();
+  } catch (e) { oops(e); }
+};

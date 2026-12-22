@@ -119,7 +119,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     s.balance = cents(s.total - s.paid);
     // A repair's details print on its invoice, warranty work included (no prices)
     if (s.wo_id) {
-      const [w] = await q(`SELECT w.number, w.unit_text, w.serial, w.power, w.bar_size, w.bar_serial, w.battery_serials, w.hours, w.use_type, w.problem, w.work_done, w.labor_hours, w.created_at, w.closed_at,
+      const [w] = await q(`SELECT w.number, w.unit_text, w.serial, w.power, w.bar_size, w.bar_serial, w.bar_pitch, w.bar_gauge, w.battery_serials, w.hours, w.use_type, w.problem, w.work_done, w.labor_hours, w.created_at, w.closed_at,
           t.name AS tech_name, u.brand AS unit_brand, u.model AS unit_model
         FROM work_orders w LEFT JOIN staff t ON t.id = w.tech_id LEFT JOIN units u ON u.id = w.unit_id WHERE w.id=$1`, [s.wo_id]);
       s.repair = w || null;
