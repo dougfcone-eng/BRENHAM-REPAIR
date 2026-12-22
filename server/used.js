@@ -45,6 +45,9 @@ module.exports = function usedRoutes({ Bad, wrap, str, log, dateOrNull }) {
     u.new_sales = key.length < 3 ? [] : await db.all(`SELECT l.description, l.price, s.number, s.paid_at FROM sale_lines l JOIN sales s ON s.id = l.sale_id
         WHERE s.status='paid' AND l.kind='equipment' AND regexp_replace(upper(l.description), '[^A-Z0-9]', '', 'g') LIKE '%' || $1 || '%'
           AND NOT EXISTS (SELECT 1 FROM used_units x WHERE x.sale_id = s.id) ORDER BY s.paid_at DESC LIMIT 10`, [key]);
+    u.old_sales = key.length < 3 ? [] : await db.all(`SELECT doc_no, doc_date, description, line_total FROM old_history
+        WHERE doc_type='invoice' AND line_total >= 150 AND regexp_replace(upper(description || ' ' || unit_text), '[^A-Z0-9]', '', 'g') LIKE '%' || $1 || '%'
+        ORDER BY doc_date DESC NULLS LAST LIMIT 15`, [key]);
     res.json(u);
   }));
 

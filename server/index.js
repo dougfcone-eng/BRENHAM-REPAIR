@@ -33,7 +33,7 @@ if (db.SANDBOX) {
   });
 }
 
-app.use('/api/import', express.json({ limit: '30mb' }));
+app.use('/api/import', express.json({ limit: '80mb' }));
 app.use(express.json({ limit: '8mb' }));
 
 // Changes must come from this app's own pages (blocks forged requests from other sites)

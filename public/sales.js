@@ -870,6 +870,7 @@ async function pageUsed(id) {
             <div class="scroll"><table class="wtbl"><thead><tr><th>Unit</th><th>Year · hours</th><th class="n">Sold</th><th class="n">In it</th><th class="n">Made</th></tr></thead><tbody>
             ${comps.map(c => `<tr><td><a href="#/used/${c.id}">U-${c.number}</a><br><small class="mut">${fmtDate(c.sold_on)}</small></td><td>${esc(c.year || '–')} · ${esc(c.hours || '–')} h</td><td class="n">${money(c.sold_price)}</td><td class="n">${money(c.in_it)}</td><td class="n">${marginHtml(c.margin)}</td></tr>`).join('')}</tbody></table></div>`
             : `<p style="margin-top:0" class="mut">We haven't sold a used ${esc(u.model || 'one')} in this system yet.</p>`}
+          ${u.old_sales && u.old_sales.length ? `<p><b>In Flyntlok history:</b> ${u.old_sales.slice(0, 6).map(o => `${money(o.line_total)} (${esc(o.description.slice(0, 40))}, ${o.doc_date ? fmtDate(o.doc_date) : 'no date'})`).join(' · ')}</p>` : ''}
           ${u.new_sales.length ? `<p><b>Sold new here:</b> ${u.new_sales.slice(0, 5).map(n => `${money(n.price)} (S-${n.number}, ${fmtDate(n.paid_at)})`).join(' · ')}</p>` : ''}
           <p><b>Check the going price online</b> (opens in a new tab):</p>
           <div class="acts" style="justify-content:flex-start">

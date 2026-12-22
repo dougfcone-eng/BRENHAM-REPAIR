@@ -492,3 +492,27 @@ SELECT * FROM (VALUES
 ) AS v(brand, models, deck, kind, part_no, old_part_nos, description, qty, note)
 WHERE NOT EXISTS (SELECT 1 FROM seed_marks WHERE name = 'model_parts_2');
 INSERT INTO seed_marks(name) VALUES ('model_parts_2') ON CONFLICT DO NOTHING;
+
+-- History brought over from Flyntlok: past invoices, repair orders and estimates, one row per line
+CREATE TABLE IF NOT EXISTS old_history (
+  id           serial PRIMARY KEY,
+  customer_id  integer REFERENCES customers(id) ON DELETE CASCADE,
+  doc_type     text NOT NULL DEFAULT 'invoice' CHECK (doc_type IN ('invoice','repair','estimate')),
+  doc_no       text NOT NULL,
+  doc_date     date,
+  unit_text    text NOT NULL DEFAULT '',
+  serial       text NOT NULL DEFAULT '',
+  part_no      text NOT NULL DEFAULT '',
+  description  text NOT NULL DEFAULT '',
+  qty          numeric(10,2) NOT NULL DEFAULT 0,
+  price        numeric(10,2) NOT NULL DEFAULT 0,
+  line_total   numeric(10,2) NOT NULL DEFAULT 0,
+  doc_total    numeric(10,2),
+  notes        text NOT NULL DEFAULT '',
+  tech         text NOT NULL DEFAULT '',
+  line_no      integer NOT NULL DEFAULT 0,
+  imported_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS old_history_cust ON old_history(customer_id, doc_date DESC);
+CREATE INDEX IF NOT EXISTS old_history_doc ON old_history(doc_type, doc_no);
+CREATE INDEX IF NOT EXISTS old_history_serial ON old_history(lower(serial)) WHERE serial <> '';

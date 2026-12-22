@@ -914,6 +914,7 @@ r.get('/audit', auth.requireRole('manager'), wrap(async (_req, res) => {
 r.use(require('./orders')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./modelparts')({ Bad, wrap, str, log }));
 r.use(require('./used')({ Bad, wrap, str, log, dateOrNull }));
+r.use(require('./history')({ Bad, wrap, log }));
 r.use(require('./sales')({ Bad, wrap, str, log, numOrNull, dateOrNull }));
 
 // Errors: friendly message for expected problems, plain "something went wrong" otherwise

@@ -817,12 +817,14 @@ async function pageCustomer(id) {
       </div>
       <div id="custorders"></div>
       <div id="custsales"></div>
+      <div id="custold"></div>
       <div class="panel" style="margin-top:16px"><h3>Repairs</h3>
         ${c.repairs.length ? `<div class="list">${c.repairs.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)}</b><span>${esc(w.unit_text)} · ${fmtDate(w.created_at)}</span>${pill(STAT[w.status])}</a>`).join('')}</div>` : '<p class="empty">No repairs yet.</p>'}
       </div>
       ${c.claims.length ? `<div class="panel" style="margin-top:16px"><h3>Warranty claims</h3><div class="list">${c.claims.map(k => `<a class="${CLAIM[k.status][1]}" href="#/claim/${k.id}"><b>W-${k.number} · ${esc(k.brand)} ${esc(k.model)}</b>${pill(CLAIM[k.status])}</a>`).join('')}</div></div>` : ''}
     </div></div>`);
   customerSalesPanel(c);
+  customerOldPanel(c);
   custAlert(c);
   customerOrdersPanel(c);
 }
@@ -1019,8 +1021,11 @@ async function pageSettings(tab) {
     body = `<div class="form"><fieldset><legend>Bring in customers and equipment from Flyntlok</legend>
       <ol class="steps" style="padding-left:20px"><li>In Flyntlok, export customers to a CSV file (a spreadsheet file). Do equipment/units as a second file.</li>
         <li>Pick the customers file below. Nothing is saved until you look at the preview and tap <b>Import now</b>.</li>
-        <li>Then do the equipment file. Machines are matched to customers by customer number or phone.</li></ol>
-      <div class="row"><label>What's in the file?<select id="impkind"><option value="customers">Customers</option><option value="units">Equipment (units)</option></select></label>
+        <li>Then do the equipment file. Machines are matched to customers by customer number or phone.</li>
+        <li>Then past invoices and repair orders (one row per line item is best). They show on each customer's page under <b>Flyntlok history</b>. A big file can be done one year at a time.</li>
+        <li>Then inventory. Parts already here are updated by part number, not added twice.</li></ol>
+      <p class="hint">If a file's columns aren't recognized, send Claude only the top row (the column names), never the customer rows.</p>
+      <div class="row"><label>What's in the file?<select id="impkind"><option value="customers">1. Customers</option><option value="units">2. Equipment (units)</option><option value="history">3. Past invoices and repair orders</option><option value="items">4. Inventory (parts and stock)</option></select></label>
         <label>CSV file<input type="file" id="impfile" accept=".csv,text/csv" data-act-change="impfile"></label></div>
       <p class="hint">Running the same file again updates people instead of adding them twice.</p>
       <div id="impout"></div></fieldset></div>`;
@@ -1137,8 +1142,10 @@ async function runImport(commit) {
     const r = await POST('/import/' + kind, { csv, commit });
     const sample = kind === 'customers'
       ? r.sample.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.phones.map(fmtPhone).join(', '))}</td><td>${esc(c.email)}</td><td>${esc(c.ag_number)}${c.ag_expires ? ' · ' + fmtDate(c.ag_expires) : ''}</td></tr>`).join('')
-      : r.sample.map(u => `<tr><td>${esc(u.brand)} ${esc(u.model || u.description)}</td><td>${esc(u.serial)}</td><td>${esc(u.customer_ref || fmtPhone(u.phone))}</td><td>${fmtDate(u.purchased_on)}</td></tr>`).join('');
-    out.innerHTML = `${commit ? `<div class="warn c-g"><b>Done.</b> ${r.added} added, ${r.updated} updated${r.skipped ? `, ${r.skipped} skipped` : ''}.</div>` : `<div class="warn c-b">Found <b>${r.rows}</b> rows. Columns recognized: ${esc(r.columns_found.join(', '))}.</div>`}
+      : kind === 'units' ? r.sample.map(u => `<tr><td>${esc(u.brand)} ${esc(u.model || u.description)}</td><td>${esc(u.serial)}</td><td>${esc(u.customer_ref || fmtPhone(u.phone))}</td><td>${fmtDate(u.purchased_on)}</td></tr>`).join('')
+      : kind === 'history' ? r.sample.map(l => `<tr><td>${OLDDOC[l.doc_type]} ${esc(l.doc_no)}</td><td>${fmtDate(l.doc_date)}</td><td>${esc(l.customer_ref || l.customer_name || fmtPhone(l.phone || ''))}</td><td>${esc([l.part_no, l.description].filter(Boolean).join(' · '))}</td><td class="n">${l.qty} × ${money(l.price)}</td></tr>`).join('')
+      : r.sample.map(i => `<tr><td class="mono">${esc(i.part_no)}</td><td>${esc(i.description)}</td><td>${esc(i.brand)}</td><td class="n">list ${i.list_price != null ? money(i.list_price) : '–'} · cost ${i.cost != null ? money(i.cost) : '–'}</td><td class="n">${i.on_hand ?? '–'} on hand</td></tr>`).join('');
+    out.innerHTML = `${commit ? `<div class="warn c-g"><b>Done.</b> ${r.added} added, ${r.updated} updated${r.skipped ? `, ${r.skipped} skipped` : ''}.</div>` : `<div class="warn c-b">Found <b>${r.rows}</b> rows${r.documents ? ` (${r.documents} invoices and repair orders)` : ''}. Columns recognized: ${esc(r.columns_found.join(', '))}.</div>`}
       ${!commit ? `<p><b>First rows, as they will be saved:</b></p><div class="scroll"><table><tbody>${sample}</tbody></table></div>` : ''}
       ${r.problems.length ? `<details ${commit ? '' : 'open'}><summary>${r.problems.length} row${r.problems.length === 1 ? '' : 's'} to look at</summary><ul>${r.problems.map(p => `<li>Line ${p.line}: ${esc(p.problem)}</li>`).join('')}</ul></details>` : ''}
       ${!commit ? '<div class="acts" style="justify-content:flex-start"><button class="pri" data-act="impgo">Import now</button></div>' : ''}`;
@@ -1489,3 +1496,27 @@ ACT.mpaddwo = async d => {
     refresh();
   } catch (e) { oops(e); }
 };
+
+// ---------- Flyntlok history on the customer page ----------
+const OLDDOC = { invoice: 'Invoice', repair: 'Repair order', estimate: 'Estimate' };
+async function customerOldPanel(c) {
+  let docs;
+  try { docs = await GET(`/customers/${c.id}/old-history`); } catch { return; }
+  const box = $('#custold');
+  if (!box || !docs.length) return;
+  const one = d => `<details class="olddoc"><summary><span><b>${OLDDOC[d.doc_type]} ${esc(d.doc_no)}</b><br><small class="mut">${d.doc_date ? fmtDate(d.doc_date) : 'no date'}${d.unit_text ? ' · ' + esc(d.unit_text) : ''}</small></span> <span class="n">${money(d.total)}</span></summary>
+    ${d.serial ? `<p class="mut" style="margin:4px 0">Serial ${esc(d.serial)}${d.tech ? ' · ' + esc(d.tech) : ''}</p>` : d.tech ? `<p class="mut" style="margin:4px 0">${esc(d.tech)}</p>` : ''}
+    ${d.notes.map(n => `<div class="note">${esc(n)}</div>`).join('')}
+    ${d.lines.length ? `<div class="scroll"><table class="wtbl"><tbody>${d.lines.map(l => `<tr><td>${l.part_no ? `<span class="mono">${esc(l.part_no)}</span> ` : ''}${esc(l.description)}</td><td class="n">${Number(l.qty)} × ${money(l.price)}</td><td class="n">${money(l.line_total)}</td></tr>`).join('')}</tbody></table></div>` : ''}</details>`;
+  box.innerHTML = `<div class="panel" style="margin-top:16px"><h3>Flyntlok history <small class="mut">(${docs.length} from the old system)</small></h3>
+    <input type="search" placeholder="Search this history: part, serial, model…" data-act-input="oldfind" style="margin-bottom:8px">
+    <div id="oldlist">${docs.slice(0, 40).map(one).join('')}${docs.length > 40 ? `<p class="hint">Showing the newest 40. Search to find older ones.</p>` : ''}</div></div>`;
+  app.cache.oldDocs = { docs, one };
+}
+document.addEventListener('input', e => { if (e.target.dataset.actInput === 'oldfind') oldFind(e.target); });
+function oldFind(el) {
+  const { docs, one } = app.cache.oldDocs || {}; if (!docs) return;
+  const q = el.value.trim().toLowerCase();
+  const hit = !q ? docs.slice(0, 40) : docs.filter(d => [d.doc_no, d.unit_text, d.serial, d.tech, ...d.notes, ...d.lines.map(l => l.part_no + ' ' + l.description)].join(' ').toLowerCase().includes(q)).slice(0, 100);
+  $('#oldlist').innerHTML = hit.map(one).join('') || '<p class="empty">Nothing matches.</p>';
+}

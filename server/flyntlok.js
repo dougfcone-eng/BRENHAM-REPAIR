@@ -63,7 +63,7 @@ const UNIT_FIELDS = {
 function mapHeaders(headers, fields) {
   const map = {};
   const used = new Set();
-  const n = headers.map(norm);
+  const n = headers.map(h => norm(String(h || '').replace(/#/g, 'no')));
   for (const [field, names] of Object.entries(fields)) {
     for (const name of names) {
       const i = n.findIndex((h, idx) => h === norm(name) && !used.has(idx));
@@ -164,4 +164,89 @@ function unitsFrom(csv) {
   return { headers, mapped: Object.keys(map), units: out, problems };
 }
 
-module.exports = { parseCsv, customersFrom, unitsFrom, phone10, isoDate };
+
+// Past invoices and repair orders. One row per line item (or one row per document).
+const HISTORY_FIELDS = {
+  doc_no: ['invoiceno', 'invoicenumber', 'invoice', 'invoiceid', 'workorderno', 'workordernumber', 'workorder', 'workorderid', 'repairorder', 'repairorderno', 'rono', 'ro', 'ticket', 'ticketno', 'documentnumber', 'documentno', 'docno', 'ordernumber', 'orderno', 'salesorder', 'number'],
+  doc_type: ['type', 'documenttype', 'doctype', 'transactiontype', 'kind'],
+  date: ['date', 'invoicedate', 'datecompleted', 'completeddate', 'closeddate', 'datesold', 'saledate', 'created', 'createddate', 'dateopened', 'opendate'],
+  customer_id: ['customerid', 'customerno', 'customernumber', 'custid', 'custno', 'accountnumber', 'accountno', 'account'],
+  phone: ['phone', 'customerphone', 'mobile', 'cell', 'phonenumber'],
+  customer_name: ['customer', 'customername', 'name', 'billto'],
+  unit: ['unit', 'equipment', 'model', 'machine', 'unitdescription', 'equipmentdescription'],
+  serial: ['serial', 'serialnumber', 'serialno', 'sn', 'vin'],
+  part_no: ['partno', 'partnumber', 'part', 'sku', 'itemno', 'itemnumber', 'item', 'productcode'],
+  description: ['description', 'desc', 'itemdescription', 'linedescription', 'partdescription', 'product'],
+  qty: ['qty', 'quantity', 'qtysold', 'hours'],
+  price: ['price', 'unitprice', 'sellprice', 'rate', 'each'],
+  line_total: ['linetotal', 'extended', 'extendedprice', 'extprice', 'amount', 'lineamount'],
+  total: ['total', 'invoicetotal', 'grandtotal', 'documenttotal', 'totaldue'],
+  notes: ['notes', 'note', 'complaint', 'workdone', 'workperformed', 'correction', 'technotes', 'comments', 'memo'],
+  tech: ['tech', 'technician', 'mechanic', 'employee', 'salesperson']
+};
+
+// Parts and stock
+const ITEM_FIELDS = {
+  part_no: ['partno', 'partnumber', 'part', 'sku', 'itemno', 'itemnumber', 'item', 'productcode'],
+  description: ['description', 'desc', 'itemdescription', 'partdescription', 'name', 'product'],
+  brand: ['brand', 'vendor', 'manufacturer', 'mfg', 'mfr', 'make', 'supplier'],
+  category: ['category', 'type', 'class', 'itemtype'],
+  list_price: ['listprice', 'list', 'msrp', 'retail', 'retailprice', 'price', 'sellprice'],
+  cost: ['cost', 'unitcost', 'averagecost', 'avgcost', 'lastcost', 'dealercost'],
+  on_hand: ['onhand', 'qtyonhand', 'quantityonhand', 'qoh', 'stock', 'instock', 'qty', 'quantity'],
+  reorder_at: ['reorderpoint', 'reorderat', 'reorder', 'minimum', 'min', 'minqty'],
+  barcode: ['barcode', 'upc', 'ean'],
+  old_part_nos: ['supersedes', 'oldpartnumber', 'oldpartno', 'replaces', 'previouspartnumber']
+};
+
+function money(v) {
+  let s = String(v || '').trim();
+  if (!s) return null;
+  const neg = /^\(.*\)$/.test(s) || /^-/.test(s);
+  s = s.replace(/[^0-9.]/g, '');
+  if (!s || isNaN(Number(s))) return null;
+  return Math.round(Number(s) * (neg ? -100 : 100)) / 100;
+}
+function docType(v, row) {
+  const t = String(v || '').toLowerCase();
+  if (/estimate|quote/.test(t)) return 'estimate';
+  if (/work ?order|repair|service|ro\b/.test(t)) return 'repair';
+  if (t) return 'invoice';
+  return row.unit || row.serial || row.notes ? 'repair' : 'invoice';
+}
+
+function historyFrom(csv) {
+  const { headers, map, records } = readRows(csv, HISTORY_FIELDS);
+  const out = [], problems = [];
+  for (const r of records) {
+    if (!r.doc_no) { problems.push({ line: r._line, problem: 'No invoice or repair order number' }); continue; }
+    const qty = money(r.qty), price = money(r.price), lt = money(r.line_total);
+    out.push({
+      line: r._line, doc_no: r.doc_no, doc_type: docType(r.doc_type, r), doc_date: isoDate(r.date),
+      customer_ref: r.customer_id || '', phone: phone10(r.phone), customer_name: r.customer_name || '',
+      unit_text: r.unit || '', serial: r.serial || '', part_no: r.part_no || '', description: r.description || '',
+      qty: qty ?? (r.part_no || r.description ? 1 : 0), price: price ?? (lt != null && qty ? Math.round(lt / qty * 100) / 100 : lt) ?? 0,
+      line_total: lt ?? (price != null ? Math.round((qty ?? 1) * price * 100) / 100 : 0), doc_total: money(r.total),
+      notes: r.notes || '', tech: r.tech || ''
+    });
+  }
+  return { headers, mapped: Object.keys(map), lines: out, problems };
+}
+
+function itemsFrom(csv) {
+  const { headers, map, records } = readRows(csv, ITEM_FIELDS);
+  const out = [], problems = [];
+  for (const r of records) {
+    if (!r.part_no && !r.description) { problems.push({ line: r._line, problem: 'No part number or description' }); continue; }
+    const cat = String(r.category || '').toLowerCase();
+    out.push({
+      line: r._line, part_no: r.part_no || '', description: r.description || r.part_no, brand: r.brand || '',
+      category: /equip|unit|whole ?good|mower|machine/.test(cat) ? 'equipment' : /labor|service/.test(cat) ? 'service' : /access/.test(cat) ? 'accessory' : 'part',
+      list_price: money(r.list_price), cost: money(r.cost), on_hand: money(r.on_hand), reorder_at: money(r.reorder_at),
+      barcode: r.barcode || '', old_part_nos: r.old_part_nos || ''
+    });
+  }
+  return { headers, mapped: Object.keys(map), items: out, problems };
+}
+
+module.exports = { parseCsv, customersFrom, unitsFrom, historyFrom, itemsFrom, money, phone10, isoDate };
