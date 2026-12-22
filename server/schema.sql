@@ -516,3 +516,16 @@ CREATE TABLE IF NOT EXISTS old_history (
 CREATE INDEX IF NOT EXISTS old_history_cust ON old_history(customer_id, doc_date DESC);
 CREATE INDEX IF NOT EXISTS old_history_doc ON old_history(doc_type, doc_no);
 CREATE INDEX IF NOT EXISTS old_history_serial ON old_history(lower(serial)) WHERE serial <> '';
+
+-- A machine one customer sold to another
+CREATE TABLE IF NOT EXISTS unit_transfers (
+  id             serial PRIMARY KEY,
+  unit_id        integer NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+  from_customer  integer REFERENCES customers(id) ON DELETE SET NULL,
+  to_customer    integer REFERENCES customers(id) ON DELETE SET NULL,
+  transferred_on date NOT NULL DEFAULT CURRENT_DATE,
+  note           text NOT NULL DEFAULT '',
+  staff_id       integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS unit_transfers_unit ON unit_transfers(unit_id);

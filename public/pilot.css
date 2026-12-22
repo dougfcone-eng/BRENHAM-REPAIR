@@ -171,3 +171,5 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .olddoc{border:2px solid var(--line);border-radius:12px;padding:8px 12px;margin:6px 0;background:var(--card)}
 .olddoc summary{cursor:pointer;min-height:36px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .olddoc summary .n{margin-left:auto;font-weight:700}
+.xferbox{margin-top:14px;border:2px dashed var(--line);border-radius:14px;padding:12px 14px;background:var(--card)}
+.xferline{display:block;margin:-4px 0 8px 14px;color:var(--mut)}

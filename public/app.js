@@ -810,8 +810,9 @@ async function pageCustomer(id) {
       <div class="panel"><h3>Equipment</h3>
         ${c.units.length ? `<div class="list">${c.units.map(u => {
           const war = u.warranty_until ? (u.warranty_until >= today() ? ['Under warranty until ' + fmtDate(u.warranty_until), 'c-g'] : ['Warranty ended ' + fmtDate(u.warranty_until), 'c-n']) : null;
-          return `<a href="#" data-act="unitedit" data-id="${u.id}" class="${war ? war[1] : ''}"><b>${esc([u.brand, u.model || u.description].filter(Boolean).join(' ') || 'Machine')}</b><span>${u.serial ? 'Serial ' + esc(u.serial) : 'No serial'}${u.purchased_on ? ' · bought ' + fmtDate(u.purchased_on) : ''}</span>${war ? pill(war) : ''}</a>`;
+          return `<a href="#" data-act="unitedit" data-id="${u.id}" class="${war ? war[1] : ''}"><b>${esc([u.brand, u.model || u.description].filter(Boolean).join(' ') || 'Machine')}</b><span>${u.serial ? 'Serial ' + esc(u.serial) : 'No serial'}${u.purchased_on ? ' · bought ' + fmtDate(u.purchased_on) : ''}</span>${war ? pill(war) : ''}</a>${unitOwnerHtml(u)}`;
         }).join('')}</div>` : '<p class="empty">No equipment on file.</p>'}
+        ${c.sold_units && c.sold_units.length ? `<p class="hint" style="margin-bottom:0"><b>Sold to someone else:</b> ${c.sold_units.map(x => `${esc([x.brand, x.model || x.description].filter(Boolean).join(' '))}${x.serial ? ' (' + esc(x.serial) + ')' : ''} to <a href="#/customer/${x.to_customer}">${esc(x.to_name || 'new owner')}</a> ${fmtDate(x.transferred_on)}`).join(' · ')}</p>` : ''}
         <div id="unitform"></div>
         <div class="acts" style="justify-content:flex-start"><button data-act="unitedit" data-id="">+ Add equipment</button></div>
       </div>
@@ -837,7 +838,19 @@ function unitForm(u) {
     <div class="row"><label>Date bought<input type="date" name="purchased_on" value="${esc(u.purchased_on || '')}"></label><label>Warranty until<input type="date" name="warranty_until" value="${esc(u.warranty_until || '')}"></label></div>
     <label>Notes<textarea name="notes">${esc(u.notes)}</textarea></label>
     <datalist id="brands2">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
-    <div class="acts"><button type="button" data-act="unitcancel">Cancel</button><button class="pri">Save machine</button></div></fieldset></form>`;
+    <div class="acts"><button type="button" data-act="unitcancel">Cancel</button><button class="pri">Save machine</button></div></fieldset></form>
+    ${u.id && isCounter() ? `<div class="xferbox"><h4 style="margin:0 0 6px">Sold it to someone else?</h4>
+      <p class="hint" style="margin-top:0">Move this machine to the new owner. Its past repairs stay in this customer's file.</p>
+      <div class="row"><label>Find the new owner (name, phone)<input id="xferq" data-act-input="xfersearch" autocomplete="off" placeholder="Type a name or phone"></label>
+        <label>Date they bought it<input type="date" id="xferdate" value="${today()}"></label></div>
+      <label>Note (optional)<input id="xfernote" placeholder="e.g. Sold privately, new owner checked it in"></label>
+      <div id="xferres" class="pick"></div>
+      <p class="hint">No file yet for the new owner? <a href="#/customer/new">Add the customer</a> first, then come back.</p></div>` : ''}`;
+}
+
+function unitOwnerHtml(u) {
+  const t = (u.transfers || []).slice(-1)[0];
+  return t ? `<small class="xferline">Came from ${t.from_id ? `<a href="#/customer/${t.from_id}">${esc(t.from || 'previous owner')}</a>` : esc(t.from || 'previous owner')} · ${fmtDate(t.on)}${u.earlier_repairs ? ` · ${u.earlier_repairs.length} earlier repair${u.earlier_repairs.length === 1 ? '' : 's'}: ${u.earlier_repairs.slice(0, 4).map(w => `<a href="#/repair/${w.id}">#${w.number}</a>`).join(' ')}` : ''}</small>` : '';
 }
 
 function pageCustomerEdit(id) {
@@ -1520,3 +1533,20 @@ function oldFind(el) {
   const hit = !q ? docs.slice(0, 40) : docs.filter(d => [d.doc_no, d.unit_text, d.serial, d.tech, ...d.notes, ...d.lines.map(l => l.part_no + ' ' + l.description)].join(' ').toLowerCase().includes(q)).slice(0, 100);
   $('#oldlist').innerHTML = hit.map(one).join('') || '<p class="empty">Nothing matches.</p>';
 }
+
+// ---------- Move a machine to its new owner ----------
+document.addEventListener('input', e => {
+  if (e.target.dataset.actInput !== 'xfersearch') return;
+  const me = app.cache.cust && app.cache.cust.id;
+  customerSearch(e.target, '#xferres', c => c.id === me ? '<small class="mut">Owner now</small>' : `<button class="sm pri" data-act="xferpick" data-id="${c.id}" data-name="${esc(c.name)}">Move to ${esc(c.name)}</button>`);
+});
+ACT.xferpick = async d => {
+  const f = $('#unitform [data-form=unit]'); const uid = f && f.dataset.id;
+  const u = app.cache.cust.units.find(x => x.id === Number(uid));
+  const what = [u.brand, u.model || u.description].filter(Boolean).join(' ') || 'this machine';
+  if (!confirm(`Move ${what}${u.serial ? ' (serial ' + u.serial + ')' : ''} from ${app.cache.cust.name} to ${d.name}?\n\nThe warranty date stays with the machine. Check the brand's rules: some warranties don't carry over to a second owner.`)) return;
+  try {
+    await POST(`/units/${uid}/transfer`, { customer_id: Number(d.id), transferred_on: $('#xferdate').value, note: $('#xfernote').value });
+    toast(`Moved to ${d.name}`); location.hash = '#/customer/' + d.id;
+  } catch (e) { oops(e); }
+};

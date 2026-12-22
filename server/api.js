@@ -223,13 +223,22 @@ r.get('/customers/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   const c = await db.one(`SELECT ${CUST_COLS} FROM customers c WHERE c.id = $1`, [id]);
   if (!c) throw new Bad('Customer not found.', 404);
-  const units = await db.all('SELECT * FROM units WHERE customer_id = $1 ORDER BY created_at DESC', [id]);
+  const units = await db.all(`SELECT u.*,
+      (SELECT json_agg(json_build_object('on', t.transferred_on, 'from', fc.name, 'from_id', t.from_customer, 'to', tc.name, 'note', t.note) ORDER BY t.id)
+         FROM unit_transfers t LEFT JOIN customers fc ON fc.id = t.from_customer LEFT JOIN customers tc ON tc.id = t.to_customer WHERE t.unit_id = u.id) AS transfers,
+      (SELECT json_agg(json_build_object('id', w.id, 'number', w.number, 'at', w.created_at, 'problem', w.problem) ORDER BY w.created_at DESC)
+         FROM work_orders w WHERE w.unit_id = u.id AND w.customer_id <> u.customer_id) AS earlier_repairs
+    FROM units u WHERE u.customer_id = $1 ORDER BY u.created_at DESC`, [id]);
+  // Machines this customer sold to someone else
+  const sold_units = await db.all(`SELECT u.id, u.brand, u.model, u.description, u.serial, t.transferred_on, tc.name AS to_name, t.to_customer
+    FROM unit_transfers t JOIN units u ON u.id = t.unit_id LEFT JOIN customers tc ON tc.id = t.to_customer
+    WHERE t.from_customer = $1 ORDER BY t.id DESC LIMIT 50`, [id]);
   const repairs = await db.all(
     `SELECT w.id, w.number, w.tag, ${TAG_LABEL('w')} AS tag_label, w.status, w.unit_text, w.problem, w.created_at, w.closed_at
      FROM work_orders w WHERE w.customer_id = $1 ORDER BY w.created_at DESC LIMIT 100`, [id]);
   const claims = await db.all(
     'SELECT id, number, brand, model, status, amount, created_at FROM warranty_claims WHERE customer_id = $1 ORDER BY created_at DESC', [id]);
-  res.json({ ...withAg(c), units, repairs, claims });
+  res.json({ ...withAg(c), units, sold_units, repairs, claims });
 }));
 
 function cleanPhones(list) {
@@ -394,6 +403,26 @@ r.patch('/units/:id', auth.requireRole('tech'), wrap(async (req, res) => {
     [id, f.brand, f.model, f.description, f.serial, f.purchased_on, f.warranty_until, f.notes]);
   await log(req.staff.id, 'unit_edit', String(id));
   res.json(u);
+}));
+
+// Move a machine to another customer (one customer sold it to another)
+r.post('/units/:id/transfer', auth.requireRole('counter'), wrap(async (req, res) => {
+  const id = Number(req.params.id), b = req.body || {};
+  const u = await db.one('SELECT * FROM units WHERE id=$1', [id]);
+  if (!u) throw new Bad('Not found.', 404);
+  const to = await db.one('SELECT id, name FROM customers WHERE id=$1', [Number(b.customer_id)]);
+  if (!to) throw new Bad('Pick the new owner.');
+  if (to.id === u.customer_id) throw new Bad('That customer already owns this machine.');
+  const open = await db.one("SELECT number FROM work_orders WHERE unit_id=$1 AND status NOT IN ('picked_up','cancelled') LIMIT 1", [id]);
+  if (open) throw new Bad(`This machine is in the shop on repair #${open.number}. Finish or close that repair first.`);
+  const from = u.customer_id ? await db.one('SELECT name FROM customers WHERE id=$1', [u.customer_id]) : null;
+  await db.tx(async c => {
+    await c.query('INSERT INTO unit_transfers(unit_id, from_customer, to_customer, transferred_on, note, staff_id) VALUES ($1,$2,$3,COALESCE($4,CURRENT_DATE),$5,$6)',
+      [id, u.customer_id, to.id, dateOrNull(b.transferred_on), str(b.note, 300), req.staff.id]);
+    await c.query('UPDATE units SET customer_id=$2 WHERE id=$1', [id, to.id]);
+  });
+  await log(req.staff.id, 'unit_transfer', `${[u.brand, u.model].filter(Boolean).join(' ')} ${u.serial}: ${from ? from.name : 'no owner'} → ${to.name}`);
+  res.json({ ok: true, to });
 }));
 
 // ---------- Repairs (work orders) ----------
@@ -849,9 +878,12 @@ r.post('/import/units', auth.requireRole('manager'), express.json({ limit: '30mb
       let id = null;
       if (u.flyntlok_id) id = (await c.query('SELECT id FROM units WHERE flyntlok_id=$1', [u.flyntlok_id])).rows[0]?.id;
       if (!id && u.serial) id = (await c.query('SELECT id FROM units WHERE customer_id=$1 AND lower(serial)=lower($2)', [cid, u.serial])).rows[0]?.id;
+      if (!id && u.serial && (await c.query('SELECT 1 FROM units x WHERE lower(x.serial)=lower($1) AND EXISTS (SELECT 1 FROM unit_transfers t WHERE t.unit_id=x.id)', [u.serial])).rows.length) {
+        result.skipped++; result.problems.push({ line: u.line, problem: `Serial ${u.serial} was moved to a new owner here; left as is` }); continue;
+      }
       if (id) {
         await c.query(
-          `UPDATE units SET customer_id=$2, brand=COALESCE(NULLIF($3,''),brand), model=COALESCE(NULLIF($4,''),model),
+          `UPDATE units SET customer_id=CASE WHEN EXISTS (SELECT 1 FROM unit_transfers t WHERE t.unit_id=$1) THEN customer_id ELSE $2 END, brand=COALESCE(NULLIF($3,''),brand), model=COALESCE(NULLIF($4,''),model),
              description=COALESCE(NULLIF($5,''),description), serial=COALESCE(NULLIF($6,''),serial),
              purchased_on=COALESCE($7,purchased_on), warranty_until=COALESCE($8,warranty_until), flyntlok_id=COALESCE(flyntlok_id,$9)
            WHERE id=$1`,
