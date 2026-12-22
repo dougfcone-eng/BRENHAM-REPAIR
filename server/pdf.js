@@ -55,7 +55,7 @@ function receipt(s, shop, signature) {
 // A sale charged to an account prints as an invoice
 function drawReceipt(doc, s, shop, signature) {
     const charged = s.payments.some(p => p.method === 'account');
-    const label = s.kind === 'estimate' ? 'Estimate' : s.kind === 'order' ? 'Sales order' : charged ? 'Invoice' : 'Receipt';
+    const label = s.kind === 'estimate' ? 'Estimate' : s.kind === 'order' ? 'Sales order' : charged || s.wo_id ? 'Invoice' : 'Receipt';
     const pre = s.kind === 'estimate' ? 'E' : s.kind === 'order' ? 'O' : 'S';
     header(doc, shop, `${s.status === 'void' ? 'VOID · ' : ''}${label} ${pre}-${s.number}`, fmtWhen(s.paid_at || s.created_at));
     if (s.kind === 'estimate' && s.valid_until) { doc.font('Helvetica-Bold').fontSize(11).text(`Prices good until ${fmtDate(s.valid_until)} (90 days)`); doc.moveDown(0.4); }
@@ -66,11 +66,40 @@ function drawReceipt(doc, s, shop, signature) {
       if (s.customer_phone) doc.text(fmtPhone(s.customer_phone));
       doc.moveDown(0.6);
     }
-    if (s.wo_id) { doc.font('Helvetica').fontSize(11).text(`Repair tag ${s.wo_tag} (repair #${s.wo_number})`); doc.moveDown(0.6); }
-    row(doc, 'Item', 'Amount', { bold: true });
-    for (const l of s.lines) {
-      const d = `${l.qty !== 1 ? l.qty + ' × ' : ''}${l.description}${l.part_no ? '  ' + l.part_no : ''}${l.serial ? '\nSerial ' + l.serial : ''}${l.qty !== 1 ? `\n${money(l.price)} each` : ''}`;
-      row(doc, d, money(l.qty * l.price));
+    const line = l => `${l.qty !== 1 ? l.qty + ' × ' : ''}${l.description}${l.part_no ? '  ' + l.part_no : ''}${l.serial ? '\nSerial ' + l.serial : ''}${l.qty !== 1 ? `\n${money(l.price)} each` : ''}`;
+    const heading = t => { doc.moveDown(0.5); if (doc.y > 690) doc.addPage(); doc.font('Helvetica-Bold').fontSize(12).fillColor('#3b2412').text(t, 54); doc.fillColor('black').moveDown(0.2); };
+    const w = s.repair;
+    if (w) {
+      heading(`Repair #${w.number} · tag ${s.wo_tag}`);
+      const kv = (k, v) => { if (!v) return; doc.font('Helvetica-Bold').fontSize(10.5).text(k + ': ', 54, doc.y, { continued: true, width: 504 }).font('Helvetica').text(String(v)); };
+      kv('Machine', [w.unit_brand && !String(w.unit_text).includes(w.unit_brand) ? w.unit_brand : '', w.unit_text].filter(Boolean).join(' '));
+      kv('Serial number', w.serial);
+      kv('Checked in', fmtWhen(w.created_at));
+      kv('Technician', w.tech_name);
+      kv('Customer said', w.problem);
+      kv('Work done', w.work_done);
+      doc.moveDown(0.3);
+    }
+    if (w) {
+      // Group the charges so the customer sees the work and the parts installed
+      const labor = s.lines.filter(l => ['labor', 'service'].includes(l.kind));
+      const parts = s.lines.filter(l => ['part', 'accessory', 'equipment'].includes(l.kind));
+      const other = s.lines.filter(l => !labor.includes(l) && !parts.includes(l));
+      if (labor.length) { heading('Labor and service'); for (const l of labor) row(doc, line(l), money(l.qty * l.price)); }
+      if (parts.length) { heading('Parts installed'); for (const l of parts) row(doc, line(l), money(l.qty * l.price)); }
+      if (other.length) { heading('Other'); for (const l of other) row(doc, line(l), money(l.qty * l.price)); }
+      if (s.warranty_lines && s.warranty_lines.length) {
+        heading('Warranty work: no charge to you');
+        const brands = [...new Set((s.warranty_claims || []).map(k => k.brand).filter(Boolean))];
+        doc.font('Helvetica-Oblique').fontSize(10).text(`Covered under the ${brands.length ? brands.join(' / ') + ' ' : 'manufacturer\'s '}warranty.`, 54).moveDown(0.2);
+        for (const l of s.warranty_lines) {
+          const kind = l.kind === 'labor' ? 'Labor: ' : l.kind === 'service' ? 'Service: ' : 'Part: ';
+          row(doc, `${l.qty !== 1 ? l.qty + ' × ' : ''}${kind}${l.description || (l.kind === 'labor' ? 'Labor' : '')}${l.part_no ? '  ' + l.part_no : ''}`, 'Warranty');
+        }
+      }
+    } else {
+      row(doc, 'Item', 'Amount', { bold: true });
+      for (const l of s.lines) row(doc, line(l), money(l.qty * l.price));
     }
     doc.moveDown(0.3);
     row(doc, 'Subtotal', money(s.subtotal), { line: true });

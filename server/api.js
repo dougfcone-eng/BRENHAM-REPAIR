@@ -523,6 +523,7 @@ r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
     unit_text: b.unit_text !== undefined ? str(b.unit_text, 200) : cur.unit_text,
     serial: b.serial !== undefined ? str(b.serial, 80) : cur.serial,
     problem: b.problem !== undefined ? str(b.problem, 4000) : cur.problem,
+    work_done: b.work_done !== undefined ? str(b.work_done, 4000) : cur.work_done,
     tech_id: b.tech_id !== undefined ? (b.tech_id ? Number(b.tech_id) : null) : cur.tech_id,
     promised_on: b.promised_on !== undefined ? dateOrNull(b.promised_on) : cur.promised_on,
     estimate: b.estimate !== undefined ? numOrNull(b.estimate) : cur.estimate,
@@ -532,10 +533,10 @@ r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
   try {
     w = await db.one(
       `UPDATE work_orders SET status=$2, tag=$3, unit_text=$4, serial=$5, problem=$6, tech_id=$7, promised_on=$8,
-         estimate=$9, labor_hours=$10, tag_prefix=$11, updated_at=now(),
+         estimate=$9, labor_hours=$10, tag_prefix=$11, work_done=$12, updated_at=now(),
          closed_at = CASE WHEN $2 IN ('picked_up','cancelled') THEN COALESCE(closed_at, now()) ELSE NULL END
        WHERE id=$1 RETURNING id, number, status, tag, ${TAG_LABEL('work_orders')} AS tag_label`,
-      [id, status, f.tag, f.unit_text, f.serial, f.problem, f.tech_id, f.promised_on, f.estimate, f.labor_hours, f.tag_prefix]);
+      [id, status, f.tag, f.unit_text, f.serial, f.problem, f.tech_id, f.promised_on, f.estimate, f.labor_hours, f.tag_prefix, f.work_done]);
   } catch (e) {
     if (e.code === '23505') throw new Bad(`Tag ${tagLabel(t)} is on another open repair.`, 409);
     throw e;

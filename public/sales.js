@@ -157,6 +157,9 @@ function renderSale(s, payWith) {
             <div class="row"><label>Description<input name="description" required></label><label>Qty<input name="qty" inputmode="decimal" value="1"></label><label>Price each ($)<input name="price" inputmode="decimal" required></label></div>
             <label class="chk"><input type="checkbox" name="taxable" checked> Taxable</label>
             <button>Add to sale</button></form></details>` : ''}
+        ${s.warranty_lines && s.warranty_lines.length ? `<div class="warn c-g" style="margin-top:12px"><b>Warranty work: no charge</b> (prints on the invoice with no price)
+          <ul style="margin:6px 0 0 18px;padding:0">${s.warranty_lines.map(l => `<li>${l.qty !== 1 ? l.qty + ' × ' : ''}${esc(l.description || 'Labor')}${l.part_no ? ` <span class="mono">${esc(l.part_no)}</span>` : ''}</li>`).join('')}</ul></div>` : ''}
+        ${s.repair && !s.repair.work_done && s.status === 'open' ? `<p class="hint">Tip: type the <b>Work done</b> on <a href="#/repair/${s.wo_id}">the repair</a> so it prints on the invoice.</p>` : ''}
       </div>
     </div><div>
       <div class="panel"><h3>3. Sales tax</h3>

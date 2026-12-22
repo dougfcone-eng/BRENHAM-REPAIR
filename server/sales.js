@@ -117,6 +117,15 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     s.payments = await q(`SELECT p.*, st.name AS staff_name FROM payments p LEFT JOIN staff st ON st.id = p.created_by
       WHERE p.sale_id=$1 ORDER BY p.id`, [id]);
     s.balance = cents(s.total - s.paid);
+    // A repair's details print on its invoice, warranty work included (no prices)
+    if (s.wo_id) {
+      const [w] = await q(`SELECT w.number, w.unit_text, w.serial, w.problem, w.work_done, w.labor_hours, w.created_at, w.closed_at,
+          t.name AS tech_name, u.brand AS unit_brand, u.model AS unit_model
+        FROM work_orders w LEFT JOIN staff t ON t.id = w.tech_id LEFT JOIN units u ON u.id = w.unit_id WHERE w.id=$1`, [s.wo_id]);
+      s.repair = w || null;
+      s.warranty_lines = await q('SELECT kind, part_no, description, qty FROM wo_lines WHERE wo_id=$1 AND warranty ORDER BY id', [s.wo_id]);
+      s.warranty_claims = await q('SELECT number, brand, status FROM warranty_claims WHERE wo_id=$1 ORDER BY id', [s.wo_id]);
+    }
     s.ag_status = agStatus(s.customer_ag_number, s.customer_ag_expires);
     return s;
   }

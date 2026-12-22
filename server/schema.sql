@@ -361,3 +361,6 @@ ALTER TABLE sales ADD CONSTRAINT sales_status_check CHECK (status IN ('open','pa
 CREATE INDEX IF NOT EXISTS sales_kind ON sales(kind, status);
 -- The 3% card fee line belongs to the card payment that caused it
 ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS fee_payment_id integer REFERENCES payments(id) ON DELETE CASCADE;
+
+-- What the tech did on the repair (prints on the invoice)
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS work_done text NOT NULL DEFAULT '';

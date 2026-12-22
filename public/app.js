@@ -403,12 +403,13 @@ async function pageRepair(id) {
             <a class="btnlink" href="#/order/new/${w.customer_id}" data-act="ordforwo" data-wo="${w.id}" data-cust="${w.customer_id}">Special order a part</a>
             <button data-act="pickup">Picked up (charged in Flyntlok)</button>
             ${isCounter() ? '<button data-act="cancelwo">Cancel repair</button>' : ''}</div>
-            <p class="hint"><b>Check out</b> puts the parts and labor on a sale (warranty lines left off). When it's paid, the repair is marked picked up and tag ${esc(w.tag_label)} is free.</p>`
+            <p class="hint"><b>Check out</b> puts the parts and labor on a sale. Warranty lines are listed on the invoice with no price. When it's paid, the repair is marked picked up and tag ${esc(w.tag_label)} is free.</p>`
             : `<div class="note">${st[0]} ${fmtWhen(w.closed_at)}. <button class="sm" data-act="reopen">Reopen</button></div>`}
         </div>
         <form class="panel form" data-form="wo" style="margin-top:16px;max-width:none"><h3>Details</h3>
           <div class="row"><label>Machine<input name="unit_text" value="${esc(w.unit_text)}"></label><label>Serial number<input name="serial" value="${esc(w.serial)}" autocapitalize="characters"></label></div>
           <label>Problem the customer told us<textarea name="problem">${esc(w.problem)}</textarea></label>
+          <label>Work done (prints on the invoice)<textarea name="work_done" rows="3" placeholder="e.g. Replaced deck belt and idler pulley, sharpened blades, changed oil and filter, test cut OK.">${esc(w.work_done || '')}</textarea></label>
           <div class="row" style="margin-top:10px">
             <label>Technician<select name="tech_id"><option value="">Nobody yet</option>${techs.map(s => `<option value="${s.id}" ${s.id === w.tech_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
             <label>Promised by<input type="date" name="promised_on" value="${esc(w.promised_on || '')}"></label>
