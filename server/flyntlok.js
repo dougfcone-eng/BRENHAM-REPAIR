@@ -164,7 +164,7 @@ function unitsFrom(csv) {
       flyntlok_id: r.id || null,
       customer_ref: r.customer_id || '',
       phone: phone10(r.phone),
-      brand: (r.brand || '').replace(/\s+Equipment\s*$/i, '').trim(),
+      brand: brandName(r.brand),
       model: r.model || '',
       description: r.description || '',
       serial: r.serial || '',
@@ -214,6 +214,13 @@ const ITEM_FIELDS = {
   old_part_nos: ['supersedes', 'oldpartnumber', 'oldpartno', 'replaces', 'previouspartnumber']
 };
 
+// Flyntlok makes like "Scag Power Equipment" or "Exmark Equipment" become the brand the shop uses
+const SHOP_BRANDS = ['Toro', 'Scag', 'Exmark', 'EGO', 'ECHO', 'STIHL', 'Kawasaki', 'Briggs & Stratton', 'Kohler', 'Husqvarna', 'Cub Cadet', 'John Deere'];
+function brandName(v) {
+  const s = String(v || '').replace(/\s+/g, ' ').trim();
+  const hit = SHOP_BRANDS.find(b => new RegExp('^' + b.replace(/[&]/g, '\\&') + '\\b', 'i').test(s));
+  return hit || s.replace(/\s+(power\s+)?(equipment|equip\.?|inc\.?|corp\.?|company|co\.?)$/i, '').trim();
+}
 function money(v) {
   let s = String(v || '').trim();
   if (!s) return null;
@@ -264,4 +271,4 @@ function itemsFrom(csv) {
   return { headers, mapped: Object.keys(map), items: out, problems };
 }
 
-module.exports = { parseCsv, customersFrom, unitsFrom, historyFrom, itemsFrom, money, phone10, isoDate };
+module.exports = { brandName, parseCsv, customersFrom, unitsFrom, historyFrom, itemsFrom, money, phone10, isoDate };

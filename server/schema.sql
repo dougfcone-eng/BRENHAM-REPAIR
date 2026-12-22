@@ -562,3 +562,7 @@ ALTER TABLE units ADD COLUMN IF NOT EXISTS cost numeric(10,2);
 ALTER TABLE units ADD COLUMN IF NOT EXISTS sold_price numeric(10,2);
 ALTER TABLE units ADD COLUMN IF NOT EXISTS counter_person text NOT NULL DEFAULT '';
 ALTER TABLE units ADD COLUMN IF NOT EXISTS invoice_no text NOT NULL DEFAULT '';
+
+-- Machines brought in with Flyntlok's long make names ("Scag Power Equipment") use the shop's brand name
+UPDATE units u SET brand = b.name FROM (VALUES ('Toro'), ('Scag'), ('Exmark'), ('EGO'), ('ECHO'), ('STIHL')) AS b(name)
+  WHERE u.brand ~* ('^' || b.name || '\M') AND u.brand <> b.name;

@@ -78,3 +78,11 @@ test('sold machines and unit sales columns', () => {
   assert.equal(s.received_on, '2026-09-19');
   assert.equal(s.source, 'Walk-in');
 });
+
+test('Flyntlok make names become shop brands', () => {
+  assert.equal(fl.brandName('Scag Power Equipment'), 'Scag');
+  assert.equal(fl.brandName('Exmark Equipment   '), 'Exmark');
+  assert.equal(fl.brandName('Stihl Inc'), 'STIHL');
+  assert.equal(fl.brandName('Ariens Company'), 'Ariens');
+  assert.equal(fl.unitsFrom('Make,Model,Serial,Customer\nScag Power Equipment,SFZ52,S1,Sam\n').units[0].brand, 'Scag');
+});

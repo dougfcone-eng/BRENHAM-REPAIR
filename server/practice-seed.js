@@ -97,7 +97,7 @@ async function seed() {
       [0, 'Toro', 'TimeCutter 50 in', 'PRAC-TC-0001', day(-300), day(800)],
       [0, 'STIHL', 'MS 271 chainsaw', 'PRAC-MS-0002', day(-900), day(-170)],
       [1, 'EGO', 'Power+ push mower', 'PRAC-EGO-0003', day(-60), day(1700)],
-      [2, 'Scag', 'Patriot 61 in', 'PRAC-SC-0004', day(-500), day(600)],
+      [2, 'Scag', 'Patriot 61 in', 'PRAC-SC-0004', day(-150), day(950)],
       [3, 'ECHO', 'SRM-225 trimmer', 'PRAC-EC-0005', day(-1200), day(-500)],
       [5, 'Exmark', 'Lazer Z 60 in', 'PRAC-EX-0006', day(-200), day(900)]
     ];
