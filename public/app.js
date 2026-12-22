@@ -331,11 +331,11 @@ const boardHtml = (wos, cols = BOARD, orders) => `<div class="board">${cols.map(
 // One customer's board: their machines in the shop and their special orders, with buttons to go from there
 async function custBoardData(id) {
   const [c, wos, ords] = await Promise.all([GET('/customers/' + id), GET('/work-orders'), GET('/orders?which=customer&customer_id=' + id)]);
-  return { c, mine: wos.filter(w => w.customer_id === id), myOrders: ords.filter(o => ['ordered', 'arrived'].includes(o.status)) };
+  return { c, mine: wos.filter(w => w.customer_id === id), myOrders: ords.filter(o => o.customer_id === id && ['ordered', 'arrived'].includes(o.status)) };
 }
 function custBoardHtml({ c, mine, myOrders }, hitId, inline) {
   const done = c.repairs.filter(w => ['picked_up', 'cancelled'].includes(w.status));
-  let board = boardHtml(mine, BOARD, myOrders);
+  let board = boardHtml(mine, BOARD, myOrders.length ? myOrders : null); // orders column only when this customer has some
   if (hitId) board = board.replace(`href="#/repair/${hitId}"`, `href="#/repair/${hitId}" data-hit="1"`);
   const first = esc(c.name.split(' ')[0]);
   const H = inline ? 'h3' : 'h2';
