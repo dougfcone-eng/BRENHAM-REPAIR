@@ -150,3 +150,6 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .chgamt{margin:6px 0;font:800 clamp(72px,16vw,140px)/1 Outfit,sans-serif;color:var(--ink)}
 .chgsub{margin:4px 0 22px;font-size:22px;color:var(--mut)}
 .chgdone{width:100%;min-height:72px;font-size:26px}
+/* Card on file */
+.cofcard{border-left:8px solid var(--c);background:var(--ct);border-radius:12px;padding:12px 14px;font-size:17px;line-height:1.5}
+.cofsteps{font-size:17px;line-height:1.7;padding-left:22px}

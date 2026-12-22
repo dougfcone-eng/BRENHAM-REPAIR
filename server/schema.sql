@@ -364,3 +364,14 @@ ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS fee_payment_id integer REFERENCE
 
 -- What the tech did on the repair (prints on the invoice)
 ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS work_done text NOT NULL DEFAULT '';
+
+-- Card on file (the card itself is kept by Gravity Payments; never the number here)
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_last4 text NOT NULL DEFAULT '';
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_exp text NOT NULL DEFAULT '';        -- MM/YY
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_brand text NOT NULL DEFAULT '';
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_mode text NOT NULL DEFAULT '';       -- '' none, 'owed' balance on account, 'fixed'
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_amount numeric(10,2);
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_day int;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_signed_on date;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_signed_by text NOT NULL DEFAULT '';
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_note text NOT NULL DEFAULT '';

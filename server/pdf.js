@@ -196,4 +196,70 @@ function ticket(w, shop) {
   });
 }
 
-module.exports = { receipt, ticket, statement, statements };
+// Card-on-file permission: a fillable PDF the customer fills in and signs.
+// No field for the full card number: the card goes straight into the Gravity machine.
+function cardForm(c, shop) {
+  return make('Card on file permission', doc => {
+    doc.initForm();
+    doc.page.margins.bottom = 18; // one page: keep the whole form together
+    header(doc, shop, 'Permission to keep a card on file', 'And to charge it each month');
+    const shopName = shop.name || 'Brenham Repair Center';
+    let y = doc.y;
+    const field = (label, name, x, w, value = '', opt = {}) => {
+      doc.font('Helvetica').fontSize(9).fillColor('#444').text(label, x, y);
+      doc.rect(x, y + 12, w, 22).strokeColor('#888').lineWidth(0.8).stroke();
+      doc.formText(name, x + 1, y + 13, w - 2, 20, { value: value || '', fontSize: 11, ...opt });
+    };
+    const next = (h = 40) => { y += h; };
+    const head = t => { doc.font('Helvetica-Bold').fontSize(12).fillColor('#000').text(t, 54, y); y += 17; };
+
+    head('Customer');
+    field('Name on the account', 'customer_name', 54, 300, c.name);
+    field('Account phone', 'account_phone', 366, 192, c.phone);
+    next();
+    field('Business (if any)', 'company', 54, 300, c.company);
+    field('Email', 'email', 366, 192, c.email);
+    next();
+    field('Billing address', 'address', 54, 504, c.address);
+    next(46);
+
+    head('Card (kept safely by our card processor, Gravity Payments)');
+    field('Name on the card', 'cardholder', 54, 250);
+    field('Card type (Visa, Mastercard...)', 'card_type', 316, 120);
+    field('Last 4 digits', 'last4', 448, 110, '', { maxLength: 4 });
+    next();
+    field('Expires (MM/YY)', 'expires', 54, 110, '', { maxLength: 5 });
+    field('Billing ZIP code', 'zip', 176, 110, '', { maxLength: 10 });
+    doc.font('Helvetica').fontSize(9).fillColor('#444').text('The full card number is NOT written on this form. We enter the card straight into our Gravity card machine, which stores it securely. We never keep your card number.', 300, y + 4, { width: 258 });
+    next(46);
+
+    head('What to charge');
+    doc.rect(54, y, 14, 14).strokeColor('#555').lineWidth(1).stroke(); doc.formCheckbox('charge_balance', 54, y, 14, 14); doc.font('Helvetica').fontSize(11).fillColor('#000').text('Charge my account balance each month', 76, y + 1);
+    y += 22;
+    doc.rect(54, y, 14, 14).strokeColor('#555').lineWidth(1).stroke(); doc.formCheckbox('charge_fixed', 54, y, 14, 14); doc.text('Charge this set amount each month:  $', 76, y + 1);
+    doc.rect(286, y - 4, 90, 22).strokeColor('#888').stroke(); doc.formText('fixed_amount', 287, y - 3, 88, 20, { fontSize: 11 });
+    y += 28;
+    doc.rect(54, y, 14, 14).strokeColor('#555').lineWidth(1).stroke(); doc.formCheckbox('charge_asked', 54, y, 14, 14); doc.text('Only charge when I ask (no set monthly charge)', 76, y + 1);
+    y += 26;
+    field('Day of the month to charge (1 to 28)', 'charge_day', 54, 200, '', { maxLength: 2 });
+    next(46);
+
+    head('Your permission');
+    doc.font('Helvetica').fontSize(10).fillColor('#000').text(
+      `I allow ${shopName} to keep the card above on file with its card processor and to charge it as I picked above for parts, service and equipment on my account. ` +
+      `I will get a receipt for every charge. I can stop this at any time by telling ${shopName} in writing or by calling ${shop.phone || 'the shop'}. ` +
+      `Card charges over the shop's card-fee limit may include the card fee shown on the invoice.`, 54, y, { width: 504 });
+    y = doc.y + 14;
+    field('Signature', 'signature', 54, 320);
+    field('Date', 'signed_date', 386, 172);
+    next();
+    field('Printed name', 'printed_name', 54, 320, c.name);
+    next(46);
+    doc.font('Helvetica-Bold').fontSize(9).fillColor('#444').text('For the shop', 54, y);
+    y += 14;
+    field('Entered in Gravity by', 'staff', 54, 250);
+    field('Date entered', 'entered_date', 316, 242);
+  });
+}
+
+module.exports = { receipt, ticket, statement, statements, cardForm };

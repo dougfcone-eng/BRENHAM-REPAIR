@@ -142,6 +142,7 @@ const agStatus = c => {
 const CUST_COLS = `c.id, c.name, c.company, c.email, c.address, c.contact_pref, c.notes, c.ag_number, c.ag_expires,
   c.stmt_print, c.stmt_text, c.stmt_email, c.rcpt_print, c.rcpt_text, c.rcpt_email,
   c.ag_doc_type, (c.ag_doc IS NOT NULL) AS has_ag_doc, c.flyntlok_id, c.created_at, c.updated_at, c.alert_note, c.credit_limit,
+  c.cof_last4, c.cof_exp, c.cof_brand, c.cof_mode, c.cof_amount, c.cof_day, to_char(c.cof_signed_on, 'YYYY-MM-DD') AS cof_signed_on, c.cof_signed_by, c.cof_note,
   COALESCE((SELECT sum(p.amount) FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.customer_id = c.id AND p.method = 'account' AND p.status = 'pending'), 0) AS account_owed,
   COALESCE((SELECT json_agg(json_build_object('phone', p.phone, 'label', p.label) ORDER BY p.position)
             FROM customer_phones p WHERE p.customer_id = c.id), '[]') AS phones`;
@@ -184,6 +185,37 @@ r.put('/customers/:id/credit-limit', auth.requireRole('manager'), wrap(async (re
   const c = await db.one('UPDATE customers SET credit_limit=$2, updated_at=now() WHERE id=$1 RETURNING name', [id, lim === null ? null : Math.round(lim * 100) / 100]);
   if (!c) throw new Bad('Customer not found.', 404);
   await log(req.staff.id, 'credit_limit', `${c.name}: credit limit ${lim === null ? 'none' : lim.toFixed(2)}`);
+  res.json({ ok: true });
+}));
+
+// Card on file: Gravity keeps the card. We keep only the last 4, expiration, monthly plan and the signed permission.
+r.put('/customers/:id/card-on-file', auth.requireRole('counter'), wrap(async (req, res) => {
+  const id = Number(req.params.id), b = req.body || {};
+  for (const v of Object.values(b)) if (String(v).replace(/\D/g, '').length >= 12) throw new Bad('That looks like a card number. Never type the card number here: it goes into the Gravity machine. Type only the last 4 digits.');
+  if (b.remove) {
+    const c = await db.one(`UPDATE customers SET cof_last4='', cof_exp='', cof_brand='', cof_mode='', cof_amount=NULL, cof_day=NULL, cof_signed_on=NULL, cof_signed_by='', cof_note='', updated_at=now() WHERE id=$1 RETURNING name`, [id]);
+    if (!c) throw new Bad('Customer not found.', 404);
+    await log(req.staff.id, 'card_on_file', `${c.name}: card on file removed`);
+    return res.json({ ok: true });
+  }
+  const last4 = String(b.last4 || '').trim();
+  if (!/^\d{4}$/.test(last4)) throw new Bad('Type the last 4 digits of the card.');
+  const m = String(b.exp || '').trim().match(/^(\d{1,2})\s*\/\s*(\d{2}|\d{4})$/);
+  if (!m || +m[1] < 1 || +m[1] > 12) throw new Bad('Type the expiration like 08/28.');
+  const exp = `${m[1].padStart(2, '0')}/${m[2].slice(-2)}`;
+  const mode = ['owed', 'fixed', ''].includes(b.mode) ? b.mode : '';
+  let amount = null;
+  if (mode === 'fixed') { amount = Number(b.amount); if (!(amount > 0 && amount < 1e6)) throw new Bad('Type the monthly amount, like 85.00.'); amount = Math.round(amount * 100) / 100; }
+  let day = null;
+  if (mode) { day = Number(b.day); if (!(day >= 1 && day <= 28)) throw new Bad('Pick the day of the month to charge (1 to 28).'); }
+  const signed = String(b.signed_on || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(signed)) throw new Bad('Type the date the customer signed the card-on-file form. No signed form, no card on file.');
+  const by = str(b.signed_by, 80);
+  if (!by) throw new Bad('Type the name of the person who signed the form.');
+  const c = await db.one(`UPDATE customers SET cof_last4=$2, cof_exp=$3, cof_brand=$4, cof_mode=$5, cof_amount=$6, cof_day=$7, cof_signed_on=$8, cof_signed_by=$9, cof_note=$10, updated_at=now() WHERE id=$1 RETURNING name`,
+    [id, last4, exp, str(b.brand, 20), mode, amount, day, signed, by, str(b.note, 300)]);
+  if (!c) throw new Bad('Customer not found.', 404);
+  await log(req.staff.id, 'card_on_file', `${c.name}: card ending ${last4} exp ${exp}, signed ${signed} by ${by}, ${mode === 'fixed' ? '$' + amount.toFixed(2) + ' on day ' + day : mode === 'owed' ? 'account balance on day ' + day : 'no monthly charge'}`);
   res.json({ ok: true });
 }));
 

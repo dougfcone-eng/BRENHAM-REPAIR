@@ -269,7 +269,50 @@ function custTopPanels(c) {
         ${room !== null ? `<dt>Room left</dt><dd><b style="color:${room <= 0 ? 'var(--cr)' : 'var(--cg)'}">${money(Math.max(0, room))}</b>${room < 0 ? ` (over by ${money(-room)})` : ''}</dd>` : ''}</dl>
       ${isMgr() ? `<form data-form="custlimit" class="row" style="margin-top:8px;align-items:end"><label>Credit limit ($)<input name="credit_limit" inputmode="decimal" value="${c.credit_limit ?? ''}" placeholder="Blank = no limit"></label><button>Save limit</button></form>`
         : '<p class="hint">Only a manager can change the credit limit.</p>'}
-    </div>`;
+    </div>${isCounter() ? cardOnFilePanel(c) : ''}`;
+}
+// Card on file: Gravity keeps the card; we keep last 4, expiration, monthly plan and the signed permission
+function cofExpiry(exp) {
+  const m = String(exp || '').match(/^(\d{2})\/(\d{2})$/); if (!m) return null;
+  const end = new Date(2000 + +m[2], +m[1], 0); // last day of that month
+  const days = Math.floor((end - new Date()) / 864e5);
+  return days < 0 ? 'expired' : days <= 31 ? 'soon' : 'ok';
+}
+function cardOnFilePanel(c) {
+  const has = !!c.cof_last4, ex = has ? cofExpiry(c.cof_exp) : null;
+  const plan = c.cof_mode === 'owed' ? `Charge their account balance on day <b>${c.cof_day}</b> of each month`
+    : c.cof_mode === 'fixed' ? `Charge <b>${money(c.cof_amount)}</b> on day <b>${c.cof_day}</b> of each month` : 'Only when they ask (no monthly charge)';
+  const form = `<form data-form="cofsave" style="margin-top:8px">
+      <div class="row"><label>Last 4 digits<input name="last4" inputmode="numeric" maxlength="4" value="${esc(c.cof_last4)}" placeholder="1234" required></label>
+        <label>Expires (MM/YY)<input name="exp" maxlength="5" value="${esc(c.cof_exp)}" placeholder="08/28" required></label>
+        <label>Card type<input name="brand" value="${esc(c.cof_brand)}" placeholder="Visa"></label></div>
+      <div class="row"><label>What to charge<select name="mode">
+          <option value="owed" ${c.cof_mode === 'owed' ? 'selected' : ''}>Their account balance each month</option>
+          <option value="fixed" ${c.cof_mode === 'fixed' ? 'selected' : ''}>A set amount each month</option>
+          <option value="" ${has && !c.cof_mode ? 'selected' : ''}>Only when they ask</option></select></label>
+        <label>Set amount ($)<input name="amount" inputmode="decimal" value="${c.cof_amount ?? ''}" placeholder="Only for a set amount"></label>
+        <label>Day of the month<input name="day" inputmode="numeric" maxlength="2" value="${c.cof_day ?? ''}" placeholder="1 to 28"></label></div>
+      <div class="row"><label>Date they signed the form<input type="date" name="signed_on" value="${esc(c.cof_signed_on || today())}" max="${today()}" required></label>
+        <label>Who signed<input name="signed_by" value="${esc(c.cof_signed_by || c.name)}" required></label></div>
+      <label>Note<input name="note" value="${esc(c.cof_note)}" placeholder="e.g. Signed form is in the file cabinet"></label>
+      <p class="hint">Never type the full card number here. It goes only into the Gravity machine.</p>
+      <div class="acts" style="justify-content:flex-start"><button class="pri">Save card on file</button></div></form>`;
+  return `<div class="panel cofpanel" style="margin-top:16px"><h3>Card on file (monthly)</h3>
+    ${has ? `<div class="cofcard ${ex === 'expired' ? 'c-r' : ex === 'soon' ? 'c-o' : 'c-g'}">
+        <b>${esc(c.cof_brand || 'Card')} ending ${esc(c.cof_last4)}</b> · expires ${esc(c.cof_exp)}
+        ${ex === 'expired' ? ' · <b>EXPIRED: call the customer for a new card and a new signed form</b>' : ex === 'soon' ? ' · <b>expires soon: call for the new card</b>' : ''}
+        <br>${plan}
+        <br>Permission signed <b>${fmtDate(c.cof_signed_on)}</b> by <b>${esc(c.cof_signed_by)}</b>${c.cof_note ? ' · ' + esc(c.cof_note) : ''}</div>
+      <div class="acts" style="justify-content:flex-start;margin-top:8px"><button data-act="cofform">Print or send the form</button>
+        <button data-act="cofremove">Remove card on file</button></div>
+      <details style="margin-top:6px"><summary>Change card or plan</summary>${form}</details>`
+    : `<ol class="cofsteps">
+        <li><b>Give them the form.</b> <button class="sm" data-act="cofform">Print or send the form (fillable PDF)</button></li>
+        <li><b>They fill it in and sign it</b>, on paper or right in the PDF.</li>
+        <li><b>Put the card into the Gravity machine</b> and save it there.</li>
+        <li><b>Fill this in</b> with the last 4 digits and the date they signed.</li></ol>
+      <details><summary>Fill in card on file</summary>${form}</details>`}
+  </div>`;
 }
 
 // ---------- Home ----------
@@ -1312,3 +1355,6 @@ ACT.goback = () => {
   }
   if ((app.navDepth || 0) > 0 && history.length > 1) { app.navDepth -= 2; history.back(); } else location.hash = '#/';
 };
+ACT.cofform = () => { const c = app.cache.cust; const nm = c.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, ''); sendPdf(`/api/customers/${c.id}/card-form.pdf`, `Card-on-file-${nm}.pdf`, { name: c.name, phone: c.phones[0]?.phone, email: c.email, pref: c.contact_pref }); };
+ACT.cofremove = async () => { if (!confirm('Remove the card on file? Also remove the card in Gravity.')) return; try { await api('PUT', `/customers/${app.cache.cust.id}/card-on-file`, { remove: true }); toast('Card on file removed'); refresh(); } catch (e) { oops(e); } };
+FORM.cofsave = async f => { try { await api('PUT', `/customers/${app.cache.cust.id}/card-on-file`, f); toast('Card on file saved'); refresh(); } catch (e) { oops(e); } };

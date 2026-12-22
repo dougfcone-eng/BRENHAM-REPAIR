@@ -772,6 +772,15 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     sendPdf(res, await pdf.statements(full, await setting('shop', {})), `Brenham-Repair-statements-${range.month}.pdf`);
   }));
 
+  // Fillable card-on-file permission form, filled in with the customer's details
+  r.get('/customers/:id/card-form.pdf', counter, wrap(async (req, res) => {
+    const c = await db.one(`SELECT c.name, c.company, c.email, c.address, (SELECT p.phone FROM customer_phones p WHERE p.customer_id=c.id ORDER BY p.position LIMIT 1) AS phone FROM customers c WHERE c.id=$1`, [Number(req.params.id)]);
+    if (!c) throw new Bad('Customer not found.', 404);
+    const fp = p => (p && p.length === 10 ? `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}` : p || '');
+    const nm = c.name.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    sendPdf(res, await pdf.cardForm({ ...c, phone: fp(c.phone) }, await setting('shop', {})), `Card-on-file-${nm}.pdf`);
+  }));
+
   r.get('/statements/:cid/statement.pdf', counter, wrap(async (req, res) => {
     const range = await monthRange(req.query.month);
     const [st] = await statementData(range, Number(req.params.cid));
