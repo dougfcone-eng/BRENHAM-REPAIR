@@ -149,7 +149,7 @@ function renderSale(s, payWith) {
         ${open ? `<label>Scan a barcode, or type a part number or name<input id="itemq" data-act-input="itemfind" autocomplete="off" placeholder="Part #, barcode or name" enterkeyhint="search"></label>
           <div id="itemresults" class="pick"></div>
           <details class="chainfind" style="margin-top:8px"><summary><b>Find a chain</b> (STIHL or ECHO)</summary>
-            <label style="margin-top:6px">Saw and bar size<input id="chainq" data-act-input="chainfind" autocomplete="off" placeholder='e.g. MS 271 18 or CS-590 20"'></label>
+            <label style="margin-top:6px">Saw and bar size<input id="chainq" data-act-input="chainfind" autocomplete="off" placeholder='e.g. MS 271 18, CS-590 20", or a chain part #'></label>
             <div id="chainres"></div></details>` : ''}
         ${s.lines.length ? `<div class="scroll"><table class="wtbl saletbl"><thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Price each</th><th class="n">Total</th>${open ? '<th></th>' : ''}</tr></thead><tbody>${lines}</tbody></table></div>
           ${discount > 0 ? `<p class="hint">Below list price by ${money(discount)} in all.</p>` : ''}` : '<p class="empty">Nothing on the sale yet.</p>'}
@@ -471,7 +471,7 @@ async function pageInventory(filter) {
 const invRows = list => list.map(i => {
   const low = i.reorder_at > 0 && i.on_hand <= i.reorder_at;
   return `<a href="#" data-act="${isMgr() ? 'itemedit' : 'noop'}" data-id="${i.id}" class="${low ? 'c-r' : i.category === 'equipment' ? 'c-g' : 'c-b'}"><b>${i.part_no ? `<span class="mono">${esc(i.part_no)}</span> · ` : ''}${esc([i.brand, i.description].filter(Boolean).join(' '))}</b>
-    <span>${money(i.list_price)} · ${i.on_hand} on hand${low ? ' · <b>reorder</b>' : ''}${i.taxable ? '' : ' · no tax'}</span></a>`;
+    <span>${money(i.list_price)} · ${i.on_hand} on hand${low ? ' · <b>reorder</b>' : ''}${i.taxable ? '' : ' · no tax'}</span>${supersedeHtml(i, app.cache.invQ || '')}</a>`;
 }).join('') || '<p class="empty">No items found.</p>';
 
 function itemForm(i) {
@@ -480,6 +480,8 @@ function itemForm(i) {
     <div class="row"><label>Kind<select name="category">${Object.entries(ITEM_KIND).map(([k, t]) => `<option value="${k}" ${v.category === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label>Brand<input name="brand" list="brands3" value="${esc(v.brand)}"></label><label>Part number<input name="part_no" value="${esc(v.part_no)}" autocapitalize="characters"></label></div>
     <div class="row"><label>Description<input name="description" required value="${esc(v.description)}"></label><label>Barcode (scan into this box)<input name="barcode" value="${esc(v.barcode)}"></label></div>
+    <label>Old part numbers this replaces (one per line)<textarea name="old_part_nos" rows="2" autocapitalize="characters" placeholder="When the maker changes the number, type the old one here. Searching the old number finds this part.">${esc(v.old_part_nos || '')}</textarea></label>
+    ${i ? '<p class="hint" style="margin-top:-4px">Change the part number above and the old one is kept here for you.</p>' : ''}
     <div class="row"><label>List price ($)<input name="list_price" inputmode="decimal" value="${v.list_price}"></label><label>Our cost ($)<input name="cost" inputmode="decimal" value="${v.cost}"></label>
       <label>On hand<input name="on_hand" inputmode="decimal" value="${v.on_hand}"></label><label>Reorder when down to<input name="reorder_at" inputmode="decimal" value="${v.reorder_at}"></label></div>
     <label class="chk"><input type="checkbox" name="taxable" ${v.taxable ? 'checked' : ''}> Taxable</label>
@@ -657,7 +659,7 @@ document.addEventListener('input', e => {
         const list = await GET('/items?q=' + encodeURIComponent(qv));
         if ($('#itemq')?.value.trim() !== qv) return;
         app.cache.itemHits = list;
-        out.innerHTML = list.length ? list.slice(0, 10).map(i => `<div><p><b>${esc([i.brand, i.description].filter(Boolean).join(' '))}</b><small>${i.part_no ? esc(i.part_no) + ' · ' : ''}${money(i.list_price)} · ${i.on_hand} on hand</small></p>
+        out.innerHTML = list.length ? list.slice(0, 10).map(i => `<div><p><b>${esc([i.brand, i.description].filter(Boolean).join(' '))}</b><small>${i.part_no ? esc(i.part_no) + ' · ' : ''}${money(i.list_price)} · ${i.on_hand} on hand</small>${supersedeHtml(i, qv)}</p>
           <button class="sm pri" data-act="additem" data-id="${i.id}">Add</button></div>`).join('')
           : '<p class="empty">Not in the list. Use <b>Add something not in the list</b> below.</p>';
       } catch (er) { oops(er); }
@@ -666,7 +668,7 @@ document.addEventListener('input', e => {
   if (t === 'invfind') {
     clearTimeout(itemT);
     const qv = e.target.value.trim();
-    itemT = setTimeout(async () => { try { const l = await GET('/items' + (qv ? '?q=' + encodeURIComponent(qv) : '')); app.cache.items = l; $('#invlist').innerHTML = invRows(l); } catch (er) { oops(er); } }, 250);
+    itemT = setTimeout(async () => { try { const l = await GET('/items' + (qv ? '?q=' + encodeURIComponent(qv) : '')); app.cache.items = l; app.cache.invQ = qv; $('#invlist').innerHTML = invRows(l); } catch (er) { oops(er); } }, 250);
   }
 });
 
@@ -719,6 +721,13 @@ async function saleChainFind(q) {
   const bar = (q.match(/(?:^|\s)(1[0-9]|2[0-9]|3[0-6])\s*(?:"|in\b|inch)?\s*$/i) || [])[1] || '';
   const text = bar ? q.replace(/(1[0-9]|2[0-9]|3[0-6])\s*(?:"|in\b|inch)?\s*$/i, '') : q;
   if (!q.trim()) { out.innerHTML = ''; return; }
+  const byPart = chainByPart(q);
+  if (byPart) {
+    const r = byPart.r;
+    out.innerHTML = `${byPart.old ? `<p class="supersede">Old # <s>${esc(byPart.old)}</s> → now <b>${esc(r.pn)}</b></p>` : ''}<div class="list"><div class="chainrow"><span><b class="mono">${esc(chainPart(r))}</b> · ${esc(r.chain)} · ${r.bar} in · <b>${r.dl}</b> drive links · ${esc(r.pitch)} pitch · <b>${esc(r.gauge)}</b> gauge</span>
+      <button class="sm pri" data-act="salechainadd" data-pn="${esc(chainPart(r))}" data-desc="${esc(chainLabel(r))}">Add</button></div></div>`;
+    return;
+  }
   if (!bar) { out.innerHTML = '<p class="hint">Add the bar size at the end, like <b>MS 271 18</b>.</p>'; return; }
   const f = chainFind(text, bar);
   if (!f.rows.length) { out.innerHTML = `<p class="hint">No STIHL or ECHO chain on our list for that. Count the drive links on the old chain.</p>`; return; }

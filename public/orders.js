@@ -219,7 +219,7 @@ document.addEventListener('input', e => {
         const list = await GET('/items?q=' + encodeURIComponent(qv));
         if ($('#oitemq')?.value.trim() !== qv) return;
         app.cache.ordItemHits = list;
-        out.innerHTML = list.length ? list.slice(0, 10).map(i => `<div><p><b>${esc([i.brand, i.description].filter(Boolean).join(' '))}</b><small>${i.part_no ? esc(i.part_no) + ' · ' : ''}${money(i.list_price)} · ${i.on_hand} on hand</small></p>
+        out.innerHTML = list.length ? list.slice(0, 10).map(i => `<div><p><b>${esc([i.brand, i.description].filter(Boolean).join(' '))}</b><small>${i.part_no ? esc(i.part_no) + ' · ' : ''}${money(i.list_price)} · ${i.on_hand} on hand</small>${supersedeHtml(i, qv)}</p>
           <button type="button" class="sm pri" data-act="orduseitem" data-id="${i.id}">Use</button></div>`).join('')
           : '<p class="empty">Not in the list. Type the part below.</p>';
       } catch (er) { oops(er); }

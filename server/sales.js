@@ -47,8 +47,8 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     }
     res.json(await db.all(
       `SELECT * FROM items WHERE active AND (barcode = $1 OR lower(part_no) = lower($1)
-         OR part_no ILIKE $2 OR description ILIKE $2 OR brand ILIKE $2)
-       ORDER BY (barcode = $1 OR lower(part_no) = lower($1)) DESC, description LIMIT 30`, [qs, `%${qs}%`]));
+         OR part_no ILIKE $2 OR description ILIKE $2 OR brand ILIKE $2 OR old_part_nos ILIKE $2)
+       ORDER BY (barcode = $1 OR lower(part_no) = lower($1) OR (E'\n' || lower(old_part_nos) || E'\n') LIKE '%' || E'\n' || lower($1) || E'\n' || '%') DESC, description LIMIT 30`, [qs, `%${qs}%`]));
   }));
 
   r.get('/items/:id', wrap(async (req, res) => {
@@ -57,10 +57,13 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     res.json(it);
   }));
 
+  // Old part numbers: one per line, upper case, no repeats
+  const oldList = v => [...new Set(String(v || '').split(/[\n,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean))].slice(0, 20).join('\n').slice(0, 1000);
   function itemFields(b, cur = {}) {
     const g = (k, max) => (b[k] !== undefined ? str(b[k], max) : cur[k] ?? '');
     const n = k => (b[k] !== undefined ? cents(b[k]) : cur[k] ?? 0);
     const f = {
+      old_part_nos: b.old_part_nos !== undefined ? oldList(b.old_part_nos) : cur.old_part_nos || '',
       part_no: g('part_no', 60), barcode: g('barcode', 60), description: g('description', 200), brand: g('brand', 60),
       category: b.category !== undefined ? b.category : cur.category || 'part',
       list_price: n('list_price'), cost: n('cost'), on_hand: n('on_hand'), reorder_at: n('reorder_at'),
@@ -72,7 +75,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     if (f.list_price < 0 || f.cost < 0) throw new Bad('Prices cannot be below zero.');
     return f;
   }
-  const ITEM_COLS = ['part_no', 'barcode', 'description', 'brand', 'category', 'list_price', 'cost', 'on_hand', 'reorder_at', 'taxable', 'active'];
+  const ITEM_COLS = ['old_part_nos', 'part_no', 'barcode', 'description', 'brand', 'category', 'list_price', 'cost', 'on_hand', 'reorder_at', 'taxable', 'active'];
 
   r.post('/items', manager, wrap(async (req, res) => {
     const f = itemFields(req.body || {});
@@ -87,9 +90,13 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     const cur = await db.one('SELECT * FROM items WHERE id=$1', [Number(req.params.id)]);
     if (!cur) throw new Bad('Item not found.', 404);
     const f = itemFields(req.body || {}, cur);
+    // Renumbered: keep the old number so searches for it still find this part
+    const renum = cur.part_no && f.part_no.toUpperCase() !== cur.part_no.toUpperCase();
+    if (renum) f.old_part_nos = oldList([cur.part_no, f.old_part_nos].join('\n').split('\n').filter(x => x.toUpperCase() !== f.part_no.toUpperCase()).join('\n'));
     const it = await db.one(
       `UPDATE items SET ${ITEM_COLS.map((k, i) => `${k}=$${i + 2}`).join(', ')}, updated_at=now() WHERE id=$1 RETURNING *`,
       [cur.id, ...ITEM_COLS.map(k => f[k])]);
+    if (renum) await log(req.staff.id, 'item_renumber', `${it.description}: old # ${cur.part_no} → new # ${it.part_no}`);
     if (cur.list_price !== it.list_price) await log(req.staff.id, 'item_price', `${it.part_no || it.description}: ${cur.list_price} → ${it.list_price}`);
     if (cur.on_hand !== it.on_hand) await log(req.staff.id, 'item_count', `${it.part_no || it.description}: ${cur.on_hand} → ${it.on_hand}`);
     res.json(it);
@@ -294,7 +301,8 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
           await recalc(c, id);
           return;
         }
-        f = { item_id: it.id, kind: it.category, part_no: it.part_no, description: [it.brand, it.description].filter(Boolean).join(' '),
+        const replaces = it.old_part_nos ? ` (replaces old # ${it.old_part_nos.split('\n').join(', ')})` : '';
+        f = { item_id: it.id, kind: it.category, part_no: it.part_no, description: ([it.brand, it.description].filter(Boolean).join(' ') + replaces).slice(0, 300),
           qty: 1, list_price: it.list_price, price: it.list_price, taxable: it.taxable, serial: str(b.serial, 80) };
       } else {
         f = { item_id: null, kind: LINE_KINDS.includes(b.kind) ? b.kind : 'part', part_no: str(b.part_no, 60), description: str(b.description, 200),

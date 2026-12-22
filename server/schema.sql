@@ -392,3 +392,6 @@ ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS bar_pitch text NOT NULL DEFAULT
 ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS bar_gauge text NOT NULL DEFAULT '';
 ALTER TABLE units ADD COLUMN IF NOT EXISTS bar_pitch text NOT NULL DEFAULT '';
 ALTER TABLE units ADD COLUMN IF NOT EXISTS bar_gauge text NOT NULL DEFAULT '';
+
+-- Old part numbers an item replaces (one per line). Searching an old number finds the new part.
+ALTER TABLE items ADD COLUMN IF NOT EXISTS old_part_nos text NOT NULL DEFAULT '';

@@ -335,13 +335,26 @@ function machineExtrasHtml(x = {}, unitText = '', addable = false) {
     <label class="mxbatt" ${batt ? '' : 'hidden'}>Battery serial numbers (one per line)<textarea name="battery_serials" rows="3" autocapitalize="characters" placeholder="Take the battery out: the serial is on the label underneath">${esc(x.battery_serials || '')}</textarea></label>
   </div>`;
 }
+// Old part numbers: did the search hit an old number? Show old -> new clearly.
+const partNorm = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+function oldHit(i, q) {
+  const qn = partNorm(q); if (qn.length < 3 || !i.old_part_nos) return '';
+  if (partNorm(i.part_no).includes(qn)) return '';
+  return i.old_part_nos.split('\n').find(o => partNorm(o).includes(qn)) || '';
+}
+function supersedeHtml(i, q) {
+  const hit = oldHit(i, q);
+  if (hit) return `<span class="supersede">Old # <s>${esc(hit)}</s> → now <b>${esc(i.part_no)}</b></span>`;
+  return i.old_part_nos ? `<span class="supersede sm">Replaces old # ${esc(i.old_part_nos.split('\n').join(', '))}</span>` : '';
+}
+
 // Chain suggestion from the saw model + bar size, pitch and gauge (chains.js)
 function chainHintHtml(unitText, bar, pitch, gauge, addable) {
   if (!bar) return '<p class="hint" style="margin:0">Type the bar size and the matching chain shows here.</p>';
   const f = chainFind(unitText, bar, pitch, gauge);
   if (!f.rows.length) return `<p class="hint" style="margin:0">No STIHL or ECHO chain on our list for a ${esc(String(bar))} in bar${pitch || gauge ? ' with that pitch and gauge' : ''}. Count the drive links on the old chain.</p>`;
   return `<p class="hint" style="margin:0 0 4px"><b>${f.exact ? `Chain for this ${esc(f.model)}:` : `Chains for a ${f.bar} in ${f.brand || ''} bar${f.model ? ` (${esc(f.model)} not on our list)` : ''}${pitch || gauge ? '' : ': pick the pitch and gauge to narrow it'}:`}</b></p>
-    <div class="list">${f.rows.map(r => `<div class="chainrow"><span><b class="mono">${esc(chainPart(r))}</b> · ${esc(r.chain)} · <b>${r.dl}</b> drive links · ${esc(r.pitch)} pitch · <b>${esc(r.gauge)}</b> gauge${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</span>
+    <div class="list">${f.rows.map(r => `<div class="chainrow"><span><b class="mono">${esc(chainPart(r))}</b> · ${esc(r.chain)} · <b>${r.dl}</b> drive links · ${esc(r.pitch)} pitch · <b>${esc(r.gauge)}</b> gauge${r.old && r.old.length ? `<br><small>Replaces old # ${esc(r.old.join(', '))}</small>` : ''}${r.note ? `<br><small>${esc(r.note)}</small>` : ''}</span>
       ${addable ? `<button type="button" class="sm pri" data-act="chainadd" data-pn="${esc(chainPart(r))}" data-desc="${esc(chainLabel(r))}">Add to repair</button>` : ''}</div>`).join('')}</div>`;
 }
 function refreshChainHint(el) {

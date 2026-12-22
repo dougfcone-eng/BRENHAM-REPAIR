@@ -1,6 +1,6 @@
 'use strict';
 // Chain finder: which STIHL or ECHO chain fits a saw and bar size.
-// From dealer and retailer listings (Dec 2026). Confirm against STIHL's and ECHO's
+// From dealer and retailer listings (Dec 2026). old = earlier part numbers a chain replaces. Confirm against STIHL's and ECHO's
 // dealer parts lookup; add or fix rows here. saws = models the chain is listed for.
 const CHAINS = [
   // STIHL 3/8" low profile, .050 (Picco Micro 3)
@@ -49,3 +49,14 @@ function chainFind(text, bar, pitch, gauge) {
 }
 const chainLabel = r => `${r.brand} ${r.chain} chain, ${r.bar} in, ${r.dl} drive links (${r.pitch}, ${r.gauge})`;
 const chainPart = r => r.pn || `${r.chain.split(' ')[0]}-${r.dl}`;
+// A part number typed in (new or old) -> that chain, and whether it was an old number
+function chainByPart(q) {
+  const n = String(q || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (n.length < 6) return null;
+  for (const r of CHAINS) {
+    if (r.pn && r.pn.toUpperCase().replace(/[^A-Z0-9]/g, '') === n) return { r, old: '' };
+    const o = (r.old || []).find(x => x.toUpperCase().replace(/[^A-Z0-9]/g, '') === n);
+    if (o) return { r, old: o };
+  }
+  return null;
+}
