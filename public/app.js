@@ -566,7 +566,7 @@ async function pageRepair(id) {
             ${w.lines.map(l => `<tr><td>${l.kind === 'labor' ? 'Labor: ' : ''}${l.part_no ? `<span class="mono">${esc(l.part_no)}</span> ` : ''}${esc(l.description)}</td>
               <td class="n">${l.qty}</td><td class="n">${money(l.price)}</td>
               <td><label class="chk"><input type="checkbox" data-act="linewar" data-id="${l.id}" ${l.warranty ? 'checked' : ''}> Covered</label></td>
-              <td><button class="sm" data-act="linedel" data-id="${l.id}" aria-label="Remove">Remove</button></td></tr>`).join('')}
+              <td>${l.from_timer && !isMgr() ? '<small class="mut">⏱ from timer</small>' : `<button class="sm" data-act="linedel" data-id="${l.id}" aria-label="Remove">Remove</button>`}</td></tr>`).join('')}
             </tbody></table></div>
             <p>Total ${money(partsTotal)}${partsTotal !== custTotal ? ` · customer pays ${money(custTotal)} · warranty ${money(partsTotal - custTotal)}` : ''}</p>` : '<p class="empty">Nothing added yet.</p>'}
           ${open ? '<div id="mpbox" class="mpbox"></div>' : ''}
@@ -1594,7 +1594,7 @@ ACT.timerstop = async d => {
   if (!t) return;
   const sec = (Date.now() - new Date(t.started_at)) / 1000;
   const hrs = Math.max(0.1, Math.ceil(sec / 360 - 1e-9) / 10);
-  const long = sec > 10 * 3600;
+  const long = sec > 10 * 3600 && isMgr();
   document.querySelector('.alertpop')?.remove();
   const el = document.createElement('div');
   el.className = 'alertpop choicepop';
@@ -1602,11 +1602,11 @@ ACT.timerstop = async d => {
     <h2 style="margin-top:0">Stop labor timer</h2>
     <p>Tag <b>${esc(t.tag_label)}</b> · ${esc(t.customer_name)} · ${esc(t.unit_text)}<br>${esc(t.staff_name)} started ${fmtWhen(t.started_at)}. Running <b>${hms(sec)}</b>.</p>
     ${long ? '<div class="warn c-o">This ran over 10 hours. Was it left on overnight? Fix the hours below.</div>' : ''}
-    <div class="row"><label>Hours to add<input name="hours" inputmode="decimal" value="${hrs}" required></label><label>What was done (optional)<input name="note" placeholder="e.g. Diagnose, replace carb"></label></div>
-    <p class="hint">Rounded up to the next 6 minutes. The hours go on the repair as labor. Mark it warranty there if it's warranty work.</p>
-    <div class="acts" style="justify-content:flex-start"><button class="pri" style="min-height:56px;font-size:18px">Add ${hrs} h to the repair</button><button type="button" data-act="timerclose">Keep it running</button><button type="button" data-act="timerdiscard" data-id="${t.id}">Started by mistake: throw it away</button></div></form>`;
+    <div class="row">${isMgr() ? `<label>Hours to add (manager can change)<input name="hours" inputmode="decimal" value="${hrs}" required></label>` : `<input type="hidden" name="hours" value="${hrs}"><div><small class="mut">Hours to add</small><div class="tclock" style="margin:0">${hrs} h</div></div>`}<label>What was done (optional)<input name="note" placeholder="e.g. Diagnose, replace carb"></label></div>
+    <p class="hint">Rounded up to the next 6 minutes. The hours go on the repair as labor. Mark it warranty there if it's warranty work.${isMgr() ? '' : ' Only a manager can change the hours.'} A timer still running at 5:00 PM stops on its own.</p>
+    <div class="acts" style="justify-content:flex-start"><button class="pri" style="min-height:56px;font-size:18px">Add ${hrs} h to the repair</button><button type="button" data-act="timerclose">Keep it running</button>${isMgr() || sec <= 300 ? `<button type="button" data-act="timerdiscard" data-id="${t.id}">Started by mistake: throw it away</button>` : ''}</div></form>`;
   document.body.appendChild(el);
-  el.querySelector('[name=hours]').addEventListener('input', e => { el.querySelector('button.pri').textContent = `Add ${e.target.value || 0} h to the repair`; });
+  el.querySelector('input[name=hours]:not([type=hidden])')?.addEventListener('input', e => { el.querySelector('button.pri').textContent = `Add ${e.target.value || 0} h to the repair`; });
 };
 ACT.timerclose = () => document.querySelector('.alertpop')?.remove();
 ACT.timerdiscard = async d => {

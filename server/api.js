@@ -465,7 +465,7 @@ r.get('/work-orders/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   const w = await db.one(`SELECT ${WO_COLS} ${WO_FROM} WHERE w.id = $1`, [id]);
   if (!w) throw new Bad('Repair not found.', 404);
-  w.lines = await db.all('SELECT * FROM wo_lines WHERE wo_id = $1 ORDER BY id', [id]);
+  w.lines = await db.all('SELECT l.*, EXISTS (SELECT 1 FROM labor_timers x WHERE x.line_id = l.id) AS from_timer FROM wo_lines l WHERE l.wo_id = $1 ORDER BY l.id', [id]);
   w.events = await db.all(
     `SELECT e.*, s.name AS staff_name FROM wo_events e LEFT JOIN staff s ON s.id = e.staff_id
      WHERE e.wo_id = $1 ORDER BY e.created_at DESC, e.id DESC`, [id]);
@@ -657,8 +657,17 @@ r.post('/work-orders/:id/lines', auth.requireRole('tech'), wrap(async (req, res)
   res.json(l);
 }));
 
+// Labor from the timer: only a manager can change its hours or price, or remove it
+async function timerLineGuard(req, lineId, changingTime) {
+  if (!changingTime || ['manager', 'owner'].includes(req.staff.role)) return;
+  if (await db.one('SELECT 1 FROM labor_timers WHERE line_id=$1 LIMIT 1', [lineId])) throw new Bad('This labor came from the timer. Only a manager can change it.', 403);
+}
 r.patch('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {
   const b = req.body || {};
+  await timerLineGuard(req, Number(req.params.id), b.qty !== undefined || b.price !== undefined);
+  if (['manager', 'owner'].includes(req.staff.role) && b.qty !== undefined && (await db.one('SELECT 1 FROM labor_timers WHERE line_id=$1 LIMIT 1', [Number(req.params.id)]))) {
+    await log(req.staff.id, 'timer_hours_changed', `labor line ${req.params.id} hours set to ${b.qty}`);
+  }
   const l = await db.one(
     'UPDATE wo_lines SET warranty = COALESCE($2, warranty), qty = COALESCE($3, qty), price = COALESCE($4, price) WHERE id=$1 RETURNING *',
     [Number(req.params.id), b.warranty === undefined ? null : !!b.warranty, numOrNull(b.qty), numOrNull(b.price)]);
@@ -667,6 +676,7 @@ r.patch('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {
 }));
 
 r.delete('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {
+  await timerLineGuard(req, Number(req.params.id), true);
   await db.q('DELETE FROM wo_lines WHERE id=$1', [Number(req.params.id)]);
   res.json({ ok: true });
 }));
@@ -947,7 +957,7 @@ r.use(require('./orders')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./modelparts')({ Bad, wrap, str, log }));
 r.use(require('./used')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./history')({ Bad, wrap, log }));
-r.use(require('./timers')({ Bad, wrap, str }));
+r.use(require('./timers')({ Bad, wrap, str, log }));
 r.use(require('./sales')({ Bad, wrap, str, log, numOrNull, dateOrNull }));
 
 // Errors: friendly message for expected problems, plain "something went wrong" otherwise

@@ -7,7 +7,7 @@ const auth = require('./auth');
 
 const tenth = h => Math.max(0.1, Math.ceil(Number(h) * 10 - 1e-9) / 10); // round up to the next 6 minutes
 
-module.exports = function timerRoutes({ Bad, wrap, str }) {
+module.exports = function timerRoutes({ Bad, wrap, str, log }) {
   const r = express.Router();
   const tech = auth.requireRole('tech');
   const COLS = `t.*, s.name AS staff_name, w.number, w.unit_text, w.status AS wo_status, c.name AS customer_name,
@@ -15,7 +15,18 @@ module.exports = function timerRoutes({ Bad, wrap, str }) {
     extract(epoch FROM (COALESCE(t.stopped_at, now()) - t.started_at)) AS seconds`;
   const FROM = 'FROM labor_timers t JOIN staff s ON s.id = t.staff_id JOIN work_orders w ON w.id = t.wo_id JOIN customers c ON c.id = w.customer_id';
 
-  async function stop(c, t, staffId, hours, note, discard) {
+  // A timer left running stops at 5:00 PM Central (the next 5 PM after it was started)
+  async function sweep() {
+    const due = await db.all(`SELECT t.*, extract(epoch FROM (x.cutoff - t.started_at)) / 3600 AS cut_hours FROM labor_timers t,
+      LATERAL (SELECT CASE WHEN s.at <= t.started_at THEN s.at + interval '1 day' ELSE s.at END AS cutoff
+        FROM (SELECT (((t.started_at AT TIME ZONE 'America/Chicago')::date + time '17:00') AT TIME ZONE 'America/Chicago') AS at) s) x
+      WHERE t.stopped_at IS NULL AND x.cutoff <= now()`);
+    for (const t of due) await db.tx(c => stop(c, t, t.staff_id, Number(t.cut_hours), '', false, true));
+    return due.length;
+  }
+  setInterval(() => sweep().catch(e => console.error('timer sweep', e.message)), 60 * 1000).unref();
+
+  async function stop(c, t, staffId, hours, note, discard, auto) {
     const h = discard ? 0 : tenth(hours ?? (Date.now() - new Date(t.started_at)) / 3600000);
     let lineId = null;
     if (!discard) {
@@ -31,24 +42,28 @@ module.exports = function timerRoutes({ Bad, wrap, str }) {
         lineId = (await c.query(`INSERT INTO wo_lines(wo_id, kind, part_no, description, qty, price, warranty) VALUES ($1,'labor','',$2,$3,$4,false) RETURNING id`,
           [t.wo_id, `Shop labor (${name})${note ? ': ' + note : ''}`.slice(0, 300), h, rate])).rows[0].id;
       }
-      await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)", [t.wo_id, staffId, `Labor timer: ${h} hour${h === 1 ? '' : 's'} added${note ? ' (' + note + ')' : ''}`]);
+      await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)", [t.wo_id, staffId, `Labor timer: ${h} hour${h === 1 ? '' : 's'} added${note ? ' (' + note + ')' : ''}${auto ? '. It was still running at 5:00 PM, so it stopped on its own' : ''}`]);
       await c.query('UPDATE work_orders SET updated_at=now() WHERE id=$1', [t.wo_id]);
     }
-    await c.query('UPDATE labor_timers SET stopped_at=now(), hours=$2, line_id=$3, note=$4 WHERE id=$1', [t.id, h, lineId, note]);
+    await c.query(`UPDATE labor_timers SET stopped_at=${auto ? "started_at + make_interval(secs => $5 * 3600)" : 'now()'}, hours=$2, line_id=$3, note=$4 WHERE id=$1`,
+      auto ? [t.id, h, lineId, note, hours] : [t.id, h, lineId, note]);
     return h;
   }
 
   // My running timer (shown on every screen)
   r.get('/timers/mine', tech, wrap(async (req, res) => {
+    await sweep();
     res.json(await db.one(`SELECT ${COLS} ${FROM} WHERE t.staff_id=$1 AND t.stopped_at IS NULL ORDER BY t.id DESC LIMIT 1`, [req.staff.id]) || null);
   }));
   // Timers on one repair: who is on it now, and the time already logged
   r.get('/work-orders/:id/timers', tech, wrap(async (req, res) => {
+    await sweep();
     res.json(await db.all(`SELECT ${COLS} ${FROM} WHERE t.wo_id=$1 ORDER BY t.id DESC LIMIT 50`, [Number(req.params.id)]));
   }));
 
   r.post('/work-orders/:id/timer', tech, wrap(async (req, res) => {
     const id = Number(req.params.id);
+    await sweep();
     const w = await db.one('SELECT id, status, tech_id FROM work_orders WHERE id=$1', [id]);
     if (!w) throw new Bad('Repair not found.', 404);
     if (['picked_up', 'cancelled'].includes(w.status)) throw new Bad('This repair is closed.');
@@ -76,9 +91,19 @@ module.exports = function timerRoutes({ Bad, wrap, str }) {
     const t = await db.one('SELECT * FROM labor_timers WHERE id=$1 AND stopped_at IS NULL', [Number(req.params.id)]);
     if (!t) throw new Bad('That timer is already stopped.');
     if (t.staff_id !== req.staff.id && !['manager', 'owner'].includes(req.staff.role)) throw new Bad('Only the tech who started it, or a manager, can stop this timer.', 403);
-    const hours = b.hours === undefined || b.hours === '' ? null : Number(b.hours);
-    if (hours !== null && !(hours > 0 && hours <= 24)) throw new Bad('Hours must be between 0.1 and 24.');
+    await sweep();
+    const mgr = ['manager', 'owner'].includes(req.staff.role);
+    const ran = (Date.now() - new Date(t.started_at)) / 3600000;
+    let hours = null;
+    if (b.hours !== undefined && b.hours !== '' && Math.abs(Number(b.hours) - Math.max(0.1, Math.ceil(ran * 10 - 1e-9) / 10)) > 1e-9) {
+      if (!mgr) throw new Bad('Only a manager can change the hours.', 403);
+      hours = Number(b.hours);
+      if (!(hours > 0 && hours <= 24)) throw new Bad('Hours must be between 0.1 and 24.');
+    }
+    if (b.discard && !mgr && ran > 5 / 60) throw new Bad('Only a manager can throw away a timer that ran more than 5 minutes.', 403);
     const h = await db.tx(c => stop(c, t, req.staff.id, hours, str(b.note, 200), !!b.discard));
+    if (hours !== null) await log(req.staff.id, 'timer_hours_changed', `repair ${t.wo_id}: timer ran ${Math.round(ran * 100) / 100} h, set to ${hours} h`);
+    if (b.discard) await log(req.staff.id, 'timer_discarded', `repair ${t.wo_id}: ran ${Math.round(ran * 100) / 100} h`);
     res.json({ hours: h });
   }));
 
