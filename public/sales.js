@@ -911,7 +911,9 @@ async function pageReports() {
   let rows = [];
   try { rows = await GET(`/reports/unit-sales?from=${st.from}&to=${st.to}&by=${st.by}`); } catch (e) { oops(e); }
   st.rows = rows;
-  const brands = [...new Set(rows.map(r => r.brand || 'No brand'))];
+  // Every brand the shop sells always has a check box, plus any other brand sold in these dates
+  const brands = [...new Set([...BRANDS, ...rows.map(r => r.brand || 'No brand')])];
+  const count = b => rows.filter(r => (r.brand || 'No brand') === b).length;
   for (const b of brands) if (st.brands[b] === undefined) st.brands[b] = true;
   frame('#/sales', `${salesNav('#/reports')}
     <div class="rpt-controls noprint panel">
@@ -924,7 +926,7 @@ async function pageReports() {
         <label class="chk"><input type="checkbox" data-act="rptcond" data-k="new" ${st.cond.new ? 'checked' : ''}> New</label>
         <label class="chk"><input type="checkbox" data-act="rptcond" data-k="used" ${st.cond.used ? 'checked' : ''}> Used</label>
         <span class="sep"></span>
-        ${brands.map(b => `<label class="chk"><input type="checkbox" data-act="rptbrand" data-b="${esc(b)}" ${st.brands[b] ? 'checked' : ''}> ${esc(b)}</label>`).join('') || '<span class="mut">No machines sold in these dates.</span>'}
+        ${brands.map(b => `<label class="chk ${count(b) ? '' : 'none'}"><input type="checkbox" data-act="rptbrand" data-b="${esc(b)}" ${st.brands[b] ? 'checked' : ''}> ${esc(b)} <small>(${count(b)})</small></label>`).join('')}
       </div>
       <p class="hint">Uncheck a machine in the list to leave it out of the totals, the printout and the download.</p>
       <div class="acts" style="justify-content:flex-start"><button data-act="rptall">Check all machines</button><button data-act="rptnone">Uncheck all</button>
