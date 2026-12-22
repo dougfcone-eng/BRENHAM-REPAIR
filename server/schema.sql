@@ -375,3 +375,16 @@ ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_day int;
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_signed_on date;
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_signed_by text NOT NULL DEFAULT '';
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS cof_note text NOT NULL DEFAULT '';
+
+-- Machine details at check-in: chainsaw bar, batteries, hours, use (for warranty claims)
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS power text NOT NULL DEFAULT '';           -- '', gas, electric, battery
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS bar_size text NOT NULL DEFAULT '';
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS bar_serial text NOT NULL DEFAULT '';
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS battery_serials text NOT NULL DEFAULT '';
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS hours text NOT NULL DEFAULT '';
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS use_type text NOT NULL DEFAULT '';        -- '', home, commercial
+ALTER TABLE units ADD COLUMN IF NOT EXISTS power text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS bar_size text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS bar_serial text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS battery_serials text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS use_type text NOT NULL DEFAULT '';

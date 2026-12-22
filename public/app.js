@@ -315,6 +315,29 @@ function cardOnFilePanel(c) {
   </div>`;
 }
 
+// Chainsaw bar, batteries, hour meter, use. x = repair or machine on file.
+const isSawText = t => /chain ?saw|\bsaw\b|\bMS ?\d|\bMSA ?\d|\bCS-? ?\d|\bDCS-? ?\d|\bCSX\d|pole ?saw|\bPPF|\bHT-? ?\d/i.test(t || '');
+function machineExtrasHtml(x = {}, unitText = '') {
+  const saw = !!(x.bar_size || x.bar_serial) || isSawText(unitText);
+  const batt = x.power === 'battery' || x.power === 'electric';
+  const opt = (v, t, cur) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${t}</option>`;
+  return `<div class="mx">
+    <div class="row"><label>Runs on<select name="power" data-act-change="mxpower">${opt('', 'Pick one', x.power || '')}${opt('gas', 'Gas', x.power)}${opt('battery', 'Battery', x.power)}${opt('electric', 'Electric (cord)', x.power)}</select></label>
+      <label>Hour meter (if it has one)<input name="hours" inputmode="decimal" value="${esc(x.hours || '')}" placeholder="e.g. 412"></label>
+      <label>Used for<select name="use_type">${opt('', 'Pick one', x.use_type || '')}${opt('home', 'Homeowner', x.use_type)}${opt('commercial', 'Commercial / business', x.use_type)}</select></label></div>
+    <label class="chk"><input type="checkbox" name="is_saw" data-act-change="mxsaw" ${saw ? 'checked' : ''}> Chainsaw or pole saw</label>
+    <div class="row mxsaw" ${saw ? '' : 'hidden'}><label>Bar size (inches)<input name="bar_size" inputmode="decimal" value="${esc(x.bar_size || '')}" placeholder="e.g. 18"></label>
+      <label>Bar serial number<input name="bar_serial" value="${esc(x.bar_serial || '')}" autocapitalize="characters" placeholder="Stamped on the bar"></label></div>
+    <label class="mxbatt" ${batt ? '' : 'hidden'}>Battery serial numbers (one per line)<textarea name="battery_serials" rows="3" autocapitalize="characters" placeholder="Take the battery out: the serial is on the label underneath">${esc(x.battery_serials || '')}</textarea></label>
+  </div>`;
+}
+function machineExtrasText(x) {
+  return [x.power && { gas: 'Gas', battery: 'Battery', electric: 'Electric' }[x.power], x.use_type && (x.use_type === 'commercial' ? 'Commercial use' : 'Homeowner use'),
+    x.hours && `${esc(x.hours)} hours`, x.bar_size && `${esc(x.bar_size)} in bar${x.bar_serial ? ' · bar serial ' + esc(x.bar_serial) : ''}`,
+    !x.bar_size && x.bar_serial && `bar serial ${esc(x.bar_serial)}`,
+    x.battery_serials && `Batteries: <b>${x.battery_serials.split('\n').map(esc).join(', ')}</b>`].filter(Boolean).join(' · ');
+}
+
 // ---------- Home ----------
 
 async function pageHome() {
@@ -443,6 +466,7 @@ async function pageRepair(id) {
   frame('#/repairs', `
     <div class="bar"><h2><span class="big-tag ${st[1]}">${esc(w.tag_label)}</span>${esc(w.customer_name)}</h2>${pill(st)}</div>
     <p class="mut" style="margin-top:-6px">Repair #${w.number} · checked in ${fmtWhen(w.created_at)}${w.closed_at ? ' · closed ' + fmtWhen(w.closed_at) : ''}</p>
+    ${machineExtrasText(w) ? `<p class="mxline">${machineExtrasText(w)}</p>` : ''}
     <div class="grid2">
       <div>
         <div class="panel"><h3>Where is it?</h3>
@@ -458,6 +482,7 @@ async function pageRepair(id) {
         </div>
         <form class="panel form" data-form="wo" style="margin-top:16px;max-width:none"><h3>Details</h3>
           <div class="row"><label>Machine<input name="unit_text" value="${esc(w.unit_text)}"></label><label>Serial number<input name="serial" value="${esc(w.serial)}" autocapitalize="characters"></label></div>
+          ${machineExtrasHtml(w, w.unit_text)}
           <label>Problem the customer told us<textarea name="problem">${esc(w.problem)}</textarea></label>
           <label>Work done (prints on the invoice)<textarea name="work_done" rows="3" placeholder="e.g. Replaced deck belt and idler pulley, sharpened blades, changed oil and filter, test cut OK.">${esc(w.work_done || '')}</textarea></label>
           <div class="row" style="margin-top:10px">
@@ -523,9 +548,11 @@ async function pageCheckin(customerId) {
       ${c ? `<fieldset><legend>2. Machine</legend>
         ${c.units.length ? `<label>Pick a machine on file<select name="unit_id" data-act-change="unitpick"><option value="">Not listed: type it below</option>
           ${c.units.map(u => `<option value="${u.id}">${esc([u.brand, u.model || u.description].filter(Boolean).join(' '))}${u.serial ? ' · ' + esc(u.serial) : ''}</option>`).join('')}</select></label>` : ''}
-        <div id="newunit"><div class="row" style="margin-top:10px"><label>Brand<input name="brand" list="brands"></label><label>Model or description<input name="unit_text" placeholder="e.g. Toro TimeCutter 50 in"></label><label>Serial number<input name="serial" autocapitalize="characters"></label></div>
+        <div id="newunit"><div class="row" style="margin-top:10px"><label>Brand<input name="brand" list="brands"></label><label>Model or description<input name="unit_text" placeholder="e.g. Toro TimeCutter 50 in" data-act-input="mxguess"></label><label>Serial number<input name="serial" autocapitalize="characters"></label></div>
           <label class="chk"><input type="checkbox" name="save_unit" checked> Save this machine to the customer's file</label></div>
         <datalist id="brands">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
+        <h4 style="margin:14px 0 4px">Chainsaw bar, batteries and hours</h4>
+        <div id="mxbox">${machineExtrasHtml({})}</div>
       </fieldset>
       <fieldset><legend>3. Tag and problem</legend>
         <div class="row"><div><label for="tagin">Tag number on the machine</label>
@@ -1241,6 +1268,10 @@ document.addEventListener('input', e => {
     const qv = e.target.value.trim();
     searchT = setTimeout(() => findRepairs(qv, false), 250);
   }
+  if (t === 'mxguess' && isSawText(e.target.value)) {
+    const cb = $('#mxbox [name=is_saw]');
+    if (cb && !cb.checked) { cb.checked = true; $('#mxbox .mxsaw').hidden = false; }
+  }
   if (t === 'csearch') customerSearch(e.target, '#cresults', c => `<button class="sm pri" data-act="pickcust" data-id="${c.id}">Pick</button>`);
   if (t === 'clist') {
     clearTimeout(searchT);
@@ -1277,7 +1308,13 @@ document.addEventListener('focusin', e => {
 
 document.addEventListener('change', async e => {
   const t = e.target.dataset.actChange;
-  if (t === 'unitpick') $('#newunit').hidden = !!e.target.value;
+  if (t === 'unitpick') {
+    $('#newunit').hidden = !!e.target.value;
+    const u = (app.cache.checkin?.c?.units || []).find(x => x.id === Number(e.target.value));
+    $('#mxbox').innerHTML = machineExtrasHtml(u || {}, u ? [u.brand, u.model, u.description].join(' ') : '');
+  }
+  if (t === 'mxsaw') e.target.closest('.mx').querySelector('.mxsaw').hidden = !e.target.checked;
+  if (t === 'mxpower') e.target.closest('.mx').querySelector('.mxbatt').hidden = !['battery', 'electric'].includes(e.target.value);
   if (t === 'tagcheck') checkTagBox();
   if (t === 'agdoc') {
     const file = e.target.files[0];

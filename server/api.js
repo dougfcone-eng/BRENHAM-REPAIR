@@ -496,6 +496,15 @@ const STATUS_NAMES = {
   in_repair: 'In repair', ready: 'Ready for pickup', picked_up: 'Picked up', cancelled: 'Cancelled'
 };
 
+// Chainsaw bar, batteries, hour meter and use: kept on the repair and the machine
+const machineExtras = (b, cur = {}) => {
+  const pick = (k, n) => (b[k] !== undefined ? str(b[k], n) : cur[k] || '');
+  const power = b.power !== undefined ? (['gas', 'electric', 'battery'].includes(b.power) ? b.power : '') : cur.power || '';
+  const use = b.use_type !== undefined ? (['home', 'commercial'].includes(b.use_type) ? b.use_type : '') : cur.use_type || '';
+  const batt = b.battery_serials !== undefined ? String(b.battery_serials || '').split(/[\n,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean).slice(0, 12).join('\n').slice(0, 600) : cur.battery_serials || '';
+  return { power, use_type: use, bar_size: pick('bar_size', 20), bar_serial: pick('bar_serial', 60).toUpperCase(), battery_serials: batt, hours: pick('hours', 20) };
+};
+
 r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
   const b = req.body || {};
   const cid = Number(b.customer_id);
@@ -510,9 +519,11 @@ r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
     if (!u) throw new Bad('That machine is not on this customer.');
     unitText = unitText || [u.brand, u.model || u.description].filter(Boolean).join(' ');
     serial = serial || u.serial;
+    for (const k of ['power', 'bar_size', 'bar_serial', 'battery_serials', 'use_type']) if (b[k] === undefined || b[k] === '') b[k] = u[k];
   } else if (b.save_unit && (unitText || serial)) {
-    const u = await db.one('INSERT INTO units(customer_id, brand, model, serial) VALUES ($1,$2,$3,$4) RETURNING id',
-      [cid, str(b.brand, 60), unitText, serial]);
+    const x0 = machineExtras(b);
+    const u = await db.one('INSERT INTO units(customer_id, brand, model, serial, power, bar_size, bar_serial, battery_serials, use_type) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id',
+      [cid, str(b.brand, 60), unitText, serial, x0.power, x0.bar_size, x0.bar_serial, x0.battery_serials, x0.use_type]);
     unitId = u.id;
   }
   if (!unitText && !serial) throw new Bad('What machine is it? Type the model or pick one.');
@@ -527,6 +538,9 @@ r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
     if (e.code === '23505') throw new Bad(`Tag ${tagLabel(t)} was just used on another repair. Pick another tag.`, 409);
     throw e;
   }
+  const x = machineExtras(b);
+  await db.q('UPDATE work_orders SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, hours=$6, use_type=$7 WHERE id=$1', [w.id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.hours, x.use_type]);
+  if (unitId) await db.q('UPDATE units SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, use_type=$6 WHERE id=$1', [unitId, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.use_type]);
   await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status','Checked in')", [w.id, req.staff.id]);
   await log(req.staff.id, 'wo_add', `#${w.number} tag ${w.tag_label}`);
   res.json(w);
@@ -573,6 +587,9 @@ r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
     if (e.code === '23505') throw new Bad(`Tag ${tagLabel(t)} is on another open repair.`, 409);
     throw e;
   }
+  const x = machineExtras(b, cur);
+  await db.q('UPDATE work_orders SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, hours=$6, use_type=$7 WHERE id=$1', [id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.hours, x.use_type]);
+  if (cur.unit_id) await db.q('UPDATE units SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, use_type=$6 WHERE id=$1', [cur.unit_id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.use_type]);
   if (status !== cur.status) {
     await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",
       [id, req.staff.id, STATUS_NAMES[status] + (status === 'picked_up' ? ` (tag ${curLabel} is free again)` : '')]);
@@ -676,6 +693,9 @@ r.post('/claims', auth.requireRole('tech'), wrap(async (req, res) => {
     pre = {
       brand: u?.brand || '', model: u?.model || w.unit_text, serial: w.serial || u?.serial || '',
       purchased_on: u?.purchased_on || null, complaint: w.problem,
+      notes: [w.hours && `Hour meter: ${w.hours}`, w.use_type && `Use: ${w.use_type === 'commercial' ? 'Commercial' : 'Homeowner'}`,
+        w.power && `Power: ${w.power}`, w.bar_size && `Bar: ${w.bar_size} in${w.bar_serial ? ', serial ' + w.bar_serial : ''}`,
+        w.battery_serials && `Battery serials: ${w.battery_serials.split('\n').join(', ')}`].filter(Boolean).join('\n'),
       parts: parts.map(l => `${l.part_no ? l.part_no + ' ' : ''}${l.description} x${l.qty}`).join('\n'),
       labor_hours: hours,
       amount: Math.round((parts.reduce((s, l) => s + l.qty * l.price, 0) + hours * Number(rate)) * 100) / 100

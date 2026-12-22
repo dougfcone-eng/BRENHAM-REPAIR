@@ -153,3 +153,5 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 /* Card on file */
 .cofcard{border-left:8px solid var(--c);background:var(--ct);border-radius:12px;padding:12px 14px;font-size:17px;line-height:1.5}
 .cofsteps{font-size:17px;line-height:1.7;padding-left:22px}
+.mxline{font-size:17px;margin:-2px 0 12px;padding:8px 12px;background:var(--cbt,#eef3ff);border-radius:10px}
+.mx h4{margin:0}
