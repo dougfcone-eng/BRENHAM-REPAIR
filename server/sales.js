@@ -249,6 +249,16 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     res.json(out);
   }));
 
+  // Notes on a sale, estimate or sales order: can be added or changed any time until it's voided
+  r.put('/sales/:id/notes', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const s = await db.one('SELECT id, number, status FROM sales WHERE id=$1', [id]);
+    if (!s) throw new Bad('Sale not found.', 404);
+    if (s.status === 'void') throw new Bad('This sale was voided.');
+    await db.q('UPDATE sales SET notes=$2 WHERE id=$1', [id, str((req.body || {}).notes, 2000)]);
+    await log(req.staff.id, 'sale_notes', `S-${s.number}`);
+    res.json(await loadSale(id));
+  }));
   r.patch('/sales/:id', counter, wrap(async (req, res) => {
     const id = Number(req.params.id);
     const b = req.body || {};

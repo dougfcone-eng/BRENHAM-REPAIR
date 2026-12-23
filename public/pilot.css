@@ -312,3 +312,4 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 @media (max-width:640px){.choicebox .glancebar{grid-template-columns:repeat(2,1fr)}}
 .req{font-weight:400;color:var(--cr);font-size:13px}
 .cardflags{display:flex;gap:4px;flex-wrap:wrap}.flag{display:inline-block;padding:1px 8px;border-radius:999px;font-weight:700;background:var(--ct);color:var(--c);border:1px solid var(--c)}
+.sigcanvas{width:100%;max-width:700px;aspect-ratio:700/220;background:#fff;border:2px dashed var(--mut);border-radius:10px;touch-action:none;display:block;margin:8px 0}.donepop .choicebox{max-width:760px}

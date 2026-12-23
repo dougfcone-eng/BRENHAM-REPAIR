@@ -193,6 +193,10 @@ function renderSale(s, payWith) {
       ${s.payments.length ? `<div class="panel" style="margin-top:16px"><h3>Payments</h3><div class="list">${s.payments.map(p => `<a href="#" data-act="noop" class="${PAY[p.method][1]}"><b>${PAY[p.method][0]} ${money(p.amount)}</b>
           <span>${p.method === 'cash' && p.tendered > p.amount ? `Handed ${money(p.tendered)}, change ${money(p.tendered - p.amount)} · ` : ''}${p.check_no ? 'Check #' + esc(p.check_no) + ' · ' : ''}${p.ref ? 'Ref ' + esc(p.ref) + ' · ' : ''}${p.lender ? esc(p.lender) + (p.dealer_fee ? `, dealer fee ${money(p.dealer_fee)}` : '') + ' · ' : ''}${p.status === 'pending' ? (p.method === 'account' ? '<b>not paid yet</b> · ' : '<b>waiting on lender</b> · ') : ''}${esc(p.staff_name || '')}</span>
           ${open ? `<button class="sm" data-act="paydel" data-id="${p.id}">Remove</button>` : ''}</a>`).join('')}</div></div>` : ''}
+      <div class="panel" style="margin-top:16px"><h3>Notes</h3>
+        ${s.status !== 'void' ? `<textarea id="salenotes" rows="3" placeholder="e.g. Customer will pick up Friday · Call when the blades come in · Wants the old parts back">${esc(s.notes || '')}</textarea>
+          <button data-act="salenotesave" style="margin-top:6px">Save notes</button><p class="hint" style="margin-bottom:0">Saved with this ${quote ? docLow : 'sale'} in ${s.customer_id ? esc(s.customer_name) + "'s" : 'the customer\'s'} history, and printed on it.</p>` : s.notes ? `<p>${esc(s.notes)}</p>` : '<p class="empty">No notes.</p>'}
+      </div>
       <div class="panel" style="margin-top:16px"><h3>Customer signature</h3>
         ${s.signed ? `<img class="sigimg" src="/api/sales/${s.id}/signature?t=${Date.parse(s.signed_at)}" alt="Signature"><p class="hint">Signed by <b>${esc(s.signed_name)}</b> · ${fmtWhen(s.signed_at)}</p>` : '<p class="hint" style="margin-top:0">Needed to charge to their account. Optional for other sales.</p>'}
         ${s.status !== 'void' ? `<div id="sigpad"></div><button data-act="signstart" id="signbtn">${s.signed ? 'Sign again' : 'Get signature'}</button>` : ''}
@@ -250,9 +254,12 @@ function signaturePad() {
   $('#signbtn').hidden = true;
   $('#sigpad').innerHTML = `<p class="hint" style="margin-top:0">Hand the iPad to the customer. They sign with a finger in the box.</p>
     <canvas id="sigc" width="700" height="220" aria-label="Sign here"></canvas>
-    <label>Name of the person signing<input id="signame" value="${esc(s.customer_name || '')}"></label>
+    <label>Name of the person signing (picking up)<input id="signame" value="${esc(s.customer_name || '')}"></label>
     <div class="acts" style="justify-content:flex-start"><button data-act="signclear">Clear</button><button data-act="signcancel">Cancel</button><button class="pri" data-act="signsave">Save signature</button></div>`;
-  const cv = $('#sigc'), ctx = cv.getContext('2d');
+  sigCanvas($('#sigc'));
+}
+function sigCanvas(cv) {
+  const ctx = cv.getContext('2d');
   ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
   let drawing = false, last = null;
   cv.dataset.inked = '';
@@ -280,7 +287,8 @@ function receiptHtml(s) {
       <tr class="tt"><td>Total</td><td class="n">${money(s.total)}</td></tr>
       ${s.payments.map(p => `<tr><td>${PAY[p.method][0]}${p.check_no ? ' #' + esc(p.check_no) : ''}${p.lender ? ' · ' + esc(p.lender) : ''}${p.method === 'account' ? ' (to pay later)' : ''}</td><td class="n">${money(p.amount)}</td></tr>${p.method === 'cash' && p.tendered > p.amount ? `<tr><td>Cash handed ${money(p.tendered)} · change</td><td class="n">${money(p.tendered - p.amount)}</td></tr>` : ''}`).join('')}
       ${s.balance > 0 ? `<tr class="tt"><td>Still owed</td><td class="n">${money(s.balance)}</td></tr>` : ''}</table>
-    ${s.signed ? `<p style="margin-top:10px">Signed:</p><img src="/api/sales/${s.id}/signature" alt="" style="max-width:100%;border-bottom:1px solid #000"><p>${esc(s.signed_name)} · ${fmtWhen(s.signed_at)}</p>` : ''}
+    ${s.notes ? `<p style="margin-top:8px"><b>Notes:</b> ${esc(s.notes)}</p>` : ''}
+    ${s.signed ? `<p style="margin-top:10px">Picked up and signed by <b>${esc(s.signed_name)}</b> · ${fmtWhen(s.signed_at)}</p><img src="/api/sales/${s.id}/signature" alt="" style="max-width:100%;border-bottom:1px solid #000">` : ''}
     ${s.payments.some(p => p.method === 'account') ? '<p>I agree to pay the amount charged to my account.</p>' : ''}
     <p class="pc" style="margin-top:12px">Thank you!<br>${esc(S.hours)}</p></div>`;
 }
@@ -560,7 +568,8 @@ Object.assign(ACT, {
     $('#payform')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   },
   paydel: async d => { if (confirm('Remove this payment?')) await saveSale(() => api('DELETE', '/payments/' + d.id)); },
-  salefinish: () => saveSale(() => POST(`/sales/${app.cache.sale.id}/finish`)),
+  salefinish: async () => { const s = await saveSale(() => POST(`/sales/${app.cache.sale.id}/finish`)); if (s && s.status === 'paid') saleDone(s); },
+  salenotesave: async () => { const s = await saveSale(() => PUT(`/sales/${app.cache.sale.id}/notes`, { notes: $('#salenotes').value })); if (s) toast('Notes saved'); },
   salevoid: async () => {
     const reason = prompt('Why is this sale being voided?');
     if (!reason) return;
@@ -622,8 +631,9 @@ Object.assign(FORM, {
       const out = await POST(`/sales/${s.id}/payments`, { ...f, method: m });
       renderSale(out);
       if (out.change > 0) {
-        showChange(out.change, Number(f.amount) || 0);
-      } else toast(out.status === 'paid' ? 'Paid in full' : `${PAY[m][0]} recorded`);
+        showChange(out.change, Number(f.amount) || 0, out.status === 'paid' ? out : null);
+      } else if (out.status === 'paid') saleDone(out);
+      else toast(`${PAY[m][0]} recorded`);
     } catch (e) { $('#payerr').textContent = e.message; btn.disabled = false; }
   },
   dayclose: async f => {
@@ -708,7 +718,8 @@ document.addEventListener('change', e => {
   if (t === 'stmtmonth' && e.target.value) location.hash = '#/statements/' + e.target.value;
 });
 // Cash change: big, in the middle of the screen, until the counter taps Done
-function showChange(change, handed) {
+function showChange(change, handed, then) {
+  app.cache.afterChange = then || null;
   document.querySelector('.changepop')?.remove();
   const el = document.createElement('div');
   el.className = 'alertpop changepop';
@@ -720,7 +731,42 @@ function showChange(change, handed) {
   document.body.append(el);
   el.querySelector('.chgdone').focus();
 }
-ACT.changedone = () => document.querySelector('.changepop')?.remove();
+ACT.changedone = () => { document.querySelector('.changepop')?.remove(); const s = app.cache.afterChange; app.cache.afterChange = null; if (s) saleDone(s); };
+
+// When a sale is finished: ask for the signature of the person picking up, every time, then print the receipt
+function saleDone(s) {
+  document.querySelector('.donepop')?.remove();
+  const el = document.createElement('div');
+  el.className = 'alertpop donepop';
+  el.innerHTML = `<div class="choicebox" role="dialog" aria-modal="true" aria-labelledby="doneh">
+    <h2 id="doneh" style="margin-top:0">Paid in full · sign for pickup</h2>
+    <p class="hint" style="margin-top:-4px">Hand the iPad to the person picking up. They sign with a finger in the box. The ${s.payments.some(p => p.method === 'account') ? 'invoice' : 'receipt'} prints when you tap the green button.</p>
+    <canvas id="donesig" width="700" height="220" class="sigcanvas" aria-label="Sign here"></canvas>
+    <label>Name of the person picking up<input id="donename" value="${esc(s.signed_name || s.customer_name || '')}" autocomplete="off"></label>
+    <div class="acts" style="justify-content:flex-start">
+      <button class="pri" data-act="donesave" style="min-height:58px;font-size:18px">Save signature and print</button>
+      <button data-act="doneclear">Clear</button>
+      <button data-act="doneskip">No signature, just print</button>
+      <button data-act="doneclose">Close without printing</button></div></div>`;
+  document.body.append(el);
+  sigCanvas($('#donesig'));
+}
+const doneFinish = s => { document.querySelector('.donepop')?.remove(); renderSale(s); printDoc(receiptHtml(s)); };
+Object.assign(ACT, {
+  doneclear: () => { const cv = $('#donesig'); cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); cv.dataset.inked = ''; },
+  doneclose: () => { document.querySelector('.donepop')?.remove(); toast('Paid in full'); },
+  doneskip: () => doneFinish(app.cache.sale),
+  donesave: async () => {
+    const cv = $('#donesig');
+    if (!cv.dataset.inked) return toast('Sign in the box first, or tap "No signature, just print".');
+    const name = $('#donename').value.trim();
+    if (!name) { toast('Type the name of the person picking up.'); $('#donename').focus(); return; }
+    try {
+      const s = await PUT(`/sales/${app.cache.sale.id}/signature`, { name, data: cv.toDataURL('image/png').split(',')[1] });
+      app.cache.sale = s; toast('Signature saved'); doneFinish(s);
+    } catch (e) { oops(e); }
+  }
+});
 // Find a chain on a sale: "MS 271 18" -> chain; adds from inventory when it is there
 async function saleChainFind(q) {
   const out = $('#chainres'); if (!out) return;
