@@ -298,3 +298,15 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .rolesbtn{margin-left:auto}
 .rolecolor{width:56px;height:44px;padding:2px;border:1px solid #bbb;border-radius:8px;background:#fff}
 .rolesel{color:#000!important}
+/* Customer at a glance */
+.glancebar{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:0 0 14px}
+.glance{display:flex;flex-direction:column;padding:10px 12px;border-radius:12px;border:2px solid var(--c,#ccc);background:var(--ct,#fff);color:var(--c,#333)!important;text-decoration:none;min-height:84px}
+.glance b{font-size:24px;line-height:1.1}
+.glance span{font-weight:700}
+.glance small{color:#333;font-size:13px}
+.glance.zero{opacity:.55}
+.choicebox .glancebar{grid-template-columns:repeat(4,1fr);gap:6px}
+.choicebox .glance{min-height:64px;padding:6px 8px}
+.choicebox .glance b{font-size:20px}
+.choicebox .glance small{font-size:12px}
+@media (max-width:640px){.choicebox .glancebar{grid-template-columns:repeat(2,1fr)}}

@@ -508,7 +508,7 @@ async function customerSalesPanel(c) {
     const acct = owed.filter(p => p.method === 'account');
     box.innerHTML = `${acct.length ? `<div class="warn c-o"><b>Owes ${money(acct.reduce((t, p) => t + p.amount, 0))} on account</b> (${acct.length} charge${acct.length === 1 ? '' : 's'}). <a href="#/owed">See charges</a></div>` : ''}
       <div class="panel" style="margin-top:16px"><h3>Purchases, estimates and sales orders</h3>${sales.length ? `<div class="list">${sales.map(saleRow).join('')}</div>` : '<p class="empty">No sales yet.</p>'}
-      <div class="acts" style="justify-content:flex-start"><button data-act="newsale" data-cust="${c.id}">+ New sale for ${esc(c.name)}</button>
+      <div class="acts" style="justify-content:flex-start"><a class="btnlink" href="#/bought/${c.id}">Sales report: what they bought</a><button data-act="newsale" data-cust="${c.id}">+ New sale for ${esc(c.name)}</button>
         <button class="c-y" data-act="newsale" data-kind="estimate" data-cust="${c.id}">+ Estimate</button><button class="c-b" data-act="newsale" data-kind="order" data-cust="${c.id}">+ Sales order</button></div></div>`;
   } catch (e) { oops(e); }
 }
@@ -1135,3 +1135,38 @@ async function pageSuppliers() {
 FORM.supsave = async (f, form) => {
   try { const id = form.dataset.id; if (id) await PATCH('/suppliers/' + id, { ...f, active: !!f.active }); else await POST('/suppliers', f); app.cache.sup = null; toast('Saved'); refresh(); } catch (e) { oops(e); }
 };
+
+// ---------- Customer sales report: everything they bought, line by line ----------
+async function pageBought(id) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/customers');
+  const f = app.cache.boughtF && app.cache.boughtF.id === id ? app.cache.boughtF : (app.cache.boughtF = { id, from: '', to: '', q: '' });
+  const [c, rows] = await Promise.all([GET('/customers/' + id), GET(`/customers/${id}/bought?from=${f.from}&to=${f.to}`)]);
+  const q = f.q.toLowerCase();
+  const list = rows.filter(r => !q || [r.part_no, r.description, r.serial, r.brand, String(r.number)].join(' ').toLowerCase().includes(q));
+  app.cache.boughtRows = { c, list };
+  const total = list.reduce((t, r) => t + r.amount, 0);
+  const invoices = new Set(list.map(r => r.sale_id)).size;
+  const KIND = { equipment: 'Machine', part: 'Part', accessory: 'Accessory', service: 'Service', labor: 'Labor' };
+  frame('#/customers', `<div class="bar"><h2>What ${esc(c.name)} bought</h2><a class="btnlink" href="#/customer/${c.id}">Customer page</a></div>
+    <form class="form" data-form="boughtf" style="max-width:none"><div class="row" style="align-items:end">
+      <label>From<input type="date" name="from" value="${esc(f.from)}"></label><label>To<input type="date" name="to" value="${esc(f.to)}"></label>
+      <label style="flex:2">Look for a part, machine or serial<input name="q" value="${esc(f.q)}" placeholder="Blade, 52 in, serial…"></label>
+      <button class="pri">Show</button></div></form>
+    <div class="acts noprint" style="justify-content:flex-start"><button data-act="boughtprint">Print</button><button data-act="boughtcsv">Download CSV (Excel)</button></div>
+    <p><b>${list.length}</b> line${list.length === 1 ? '' : 's'} on <b>${invoices}</b> invoice${invoices === 1 ? '' : 's'} · total <b>${money(total)}</b></p>
+    <div class="scroll" id="boughtsheet"><table class="wtbl"><thead><tr><th>Date</th><th>Invoice</th><th>What</th><th>Part #</th><th>Brand</th><th>Description</th><th>Serial</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Amount</th></tr></thead><tbody>
+      ${list.map(r => `<tr><td>${fmtDate(r.day)}</td><td><a href="#/sale/${r.sale_id}">#${r.number}</a></td><td>${esc(KIND[r.kind] || r.kind)}</td><td class="mono">${esc(r.part_no)}</td><td>${esc(r.brand || '')}</td><td>${esc(r.description)}</td><td class="mono">${esc(r.serial)}</td><td class="n">${r.qty}</td><td class="n">${money(r.price)}</td><td class="n">${money(r.amount)}</td></tr>`).join('') || '<tr><td colspan="10" class="mut">Nothing bought in these dates.</td></tr>'}
+    </tbody></table></div>`);
+}
+Object.assign(FORM, {
+  boughtf: (f, form) => { Object.assign(app.cache.boughtF, { from: form.from.value, to: form.to.value, q: form.q.value.trim() }); refresh(); }
+});
+Object.assign(ACT, {
+  boughtprint: () => { const { c } = app.cache.boughtRows; const f = app.cache.boughtF;
+    printDoc(`<h2>What ${esc(c.name)} bought</h2><p>${f.from || f.to ? `${f.from ? fmtDate(f.from) : 'Start'} to ${f.to ? fmtDate(f.to) : 'today'}` : 'All dates'} · Brenham Repair Center</p>${$('#boughtsheet').innerHTML}`); },
+  boughtcsv: () => { const { c, list } = app.cache.boughtRows;
+    const cell = v => { const t = String(v ?? ''); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+    const csv = [['Date', 'Invoice', 'Kind', 'Part #', 'Brand', 'Description', 'Serial', 'Qty', 'Price', 'Amount'], ...list.map(r => [String(r.day).slice(0, 10), r.number, r.kind, r.part_no, r.brand || '', r.description, r.serial, r.qty, r.price, r.amount])].map(r => r.map(cell).join(',')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `${c.name.replace(/[^\w]+/g, '_')}_purchases.csv`; a.click(); }
+});

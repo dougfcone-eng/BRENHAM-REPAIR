@@ -222,6 +222,7 @@ async function route(keep) {
     if (page === 'repair') return await pageRepair(Number(id));
     if (page === 'checkin') return await pageCheckin(id ? Number(id) : null);
     if (page === 'customers') return await pageCustomers();
+    if (page === 'bought') return await pageBought(Number(id));
     if (page === 'customer') return id === 'new' ? pageCustomerEdit(null) : sub === 'edit' ? await pageCustomerEdit(Number(id)) : await pageCustomer(Number(id));
     if (page === 'warranty') return await pageClaims(id);
     if (page === 'claim') return await pageClaim(Number(id));
@@ -704,12 +705,31 @@ async function findRepairs(qv, go) {
     if ($('.backbar')) $('.backbar').hidden = false;
   } catch (e) { oops(e); }
 }
+// At a glance: what this customer has going on, as color-coded boxes that open the right list
+function glanceHtml(g, c) {
+  if (!g) return '';
+  const room = g.credit_limit != null ? g.credit_limit - g.owed : null;
+  const box = (n, label, sub, cls, href) => `<a class="glance ${n ? cls : 'c-n zero'}" href="${href}"><b>${n}</b><span>${label}</span>${sub ? `<small>${sub}</small>` : ''}</a>`;
+  return `<div class="glancebar">
+    ${box(g.open_sales, 'Open sales', 'not finished', 'c-g', `#/customer/${c.id}`)}
+    ${box(g.open_orders, 'Sales orders', g.orders_fillable ? `<b>${g.orders_fillable}</b> ready to fill` : '', 'c-b', `#/customer/${c.id}`)}
+    ${box(g.open_estimates, 'Estimates', 'still good', 'c-y', `#/customer/${c.id}`)}
+    ${box(g.parts_in, 'Parts in', 'call the customer', 'c-k', '#/orders')}
+    ${box(g.parts_ordered, 'Parts on order', '', 'c-k', '#/orders')}
+    ${box(g.repairs_open, 'Work orders', g.repairs_ready ? `<b>${g.repairs_ready}</b> ready for pickup` : 'in the shop', 'c-y', `#/repairs/customer/${c.id}`)}
+    <a class="glance ${g.past_due > 0 ? 'c-r' : g.owed > 0 ? 'c-o' : 'c-n zero'}" href="#/owed"><b>${money(g.past_due)}</b><span>Past due</span><small>over 30 days · owes ${money(g.owed)} in all</small></a>
+    <a class="glance ${room == null ? 'c-n zero' : room <= 0 ? 'c-r' : 'c-g'}" href="#/customer/${c.id}"><b>${g.credit_limit == null ? 'None' : money(g.credit_limit)}</b><span>Credit limit</span><small>${room == null ? 'no limit set' : room < 0 ? `over by ${money(-room)}` : `${money(room)} left`}</small></a>
+  </div>`;
+}
+
 // Customer picked on the home screen: two big tiles, Repairs or Sales
 async function openCustChoice(cid) {
   const my = ++findSeq;
   let d;
-  try { d = await custBoardData(cid); } catch (e) { return oops(e); }
+  let g = null;
+  try { [d, g] = await Promise.all([custBoardData(cid), isCounter() ? GET(`/customers/${cid}/glance`).catch(() => null) : null]); } catch (e) { return oops(e); }
   if (my !== findSeq) return;
+  app.cache.glance = g;
   app.cache.boardCust = d.c;
   app.cache.findData = d;
   if (!isCounter()) return showCustView('repairs'); // techs go straight to repairs
@@ -724,6 +744,7 @@ async function openCustChoice(cid) {
     <h2 id="choiceh">${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''}</h2>
     <p class="mut" style="margin:-4px 0 12px">${esc(c.phones.map(p => fmtPhone(p.phone)).join(' · '))}</p>
     ${c.alert_note ? `<div class="alerttext sm" style="margin-bottom:14px"><b>Note:</b> ${esc(c.alert_note)}</div>` : ''}
+    ${glanceHtml(g, c)}
     <div class="choicetiles">
       <button class="big c-y" data-act="custview" data-v="repairs">Repairs<small><b>${d.mine.length}</b> machine${d.mine.length === 1 ? '' : 's'} in the shop${d.myOrders.length ? ` · <b>${d.myOrders.length}</b> special order${d.myOrders.length === 1 ? '' : 's'}` : ''}</small></button>
       <button class="big c-g" data-act="custview" data-v="sales">Sales<small>New sale, estimate, what they bought${c.account_owed > 0 ? ` · owes <b>${money(c.account_owed)}</b>` : ''}</small></button>
@@ -753,7 +774,8 @@ async function showCustView(v) {
         <button class="c-y" data-act="newsale" data-kind="estimate" data-cust="${c.id}">+ Estimate</button>
         <button class="c-b" data-act="newsale" data-kind="order" data-cust="${c.id}">+ Sales order</button>
         <a class="btnlink" href="#/order/new/${c.id}" style="background:var(--ck);color:#fff;border-color:var(--ck)">+ Special order</a>
-        <a class="btnlink" href="#/customer/${c.id}">Customer page</a></div>
+        <a class="btnlink" href="#/customer/${c.id}">Customer page</a><a class="btnlink" href="#/bought/${c.id}">Sales report: what they bought</a></div>
+      ${glanceHtml(app.cache.glance, c)}
       ${c.account_owed > 0 ? `<div class="warn c-o"><b>Owes ${money(c.account_owed)} on account</b>${c.credit_limit !== null ? ` · credit limit ${money(c.credit_limit)}` : ''}. <a href="#/owed">See charges</a></div>` : ''}
       ${agWarn(c)}
       ${openList.length ? `<h3>Not finished · estimates · sales orders</h3><div class="list" style="margin:6px 0 14px">${openList.map(saleRow).join('')}</div>` : ''}
@@ -798,6 +820,7 @@ async function pageCustomer(id) {
       ${isCounter() ? `<a class="btnlink" href="#/customer/${c.id}/edit">Edit</a>` : ''}<a class="btnlink" href="#/checkin/${c.id}" style="background:var(--y);color:#fff;border-color:var(--y)">Check in a repair</a></div>
     ${agWarn(c)}
     <div class="grid2"><div>
+      <div id="custglance"></div>
       ${custTopPanels(c)}
       <div class="panel" style="margin-top:16px"><h3>Contact</h3>
         <dl class="sum">${c.phones.map((p, i) => `<dt>${esc(p.label)}${i === 0 ? ' (account #)' : ''}</dt><dd><a href="tel:${p.phone}">${fmtPhone(p.phone)}</a></dd>`).join('')}
@@ -834,6 +857,7 @@ async function pageCustomer(id) {
       </div>
       ${c.claims.length ? `<div class="panel" style="margin-top:16px"><h3>Warranty claims</h3><div class="list">${c.claims.map(k => `<a class="${CLAIM[k.status][1]}" href="#/claim/${k.id}"><b>W-${k.number} · ${esc(k.brand)} ${esc(k.model)}</b>${pill(CLAIM[k.status])}</a>`).join('')}</div></div>` : ''}
     </div></div>`);
+  if (isCounter()) GET(`/customers/${c.id}/glance`).then(g => { const b = $('#custglance'); if (b) b.innerHTML = glanceHtml(g, c); }).catch(() => {});
   customerSalesPanel(c);
   customerOldPanel(c);
   custAlert(c);

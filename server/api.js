@@ -238,6 +238,39 @@ r.put('/customers/:id/card-on-file', auth.requireRole('counter'), wrap(async (re
   res.json({ ok: true });
 }));
 
+// At a glance when a customer is looked up: open sales, parts in, parts on order, open repairs, past due
+r.get('/customers/:id/glance', wrap(async (req, res) => {
+  const id = Number(req.params.id);
+  const g = await db.one(`SELECT
+    (SELECT count(*) FROM sales s WHERE s.customer_id = $1 AND s.status = 'open' AND s.kind = 'sale')::int AS open_sales,
+    (SELECT count(*) FROM sales s WHERE s.customer_id = $1 AND s.status = 'open' AND s.kind = 'order')::int AS open_orders,
+    (SELECT count(*) FROM sales s WHERE s.customer_id = $1 AND s.status = 'open' AND s.kind = 'estimate' AND (s.valid_until IS NULL OR s.valid_until >= CURRENT_DATE))::int AS open_estimates,
+    (SELECT count(*) FROM sales s WHERE s.customer_id = $1 AND s.status = 'open' AND s.kind = 'order'
+       AND EXISTS (SELECT 1 FROM sale_lines l WHERE l.sale_id = s.id AND l.item_id IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM sale_lines l JOIN items i ON i.id = l.item_id WHERE l.sale_id = s.id AND i.category <> 'service' AND i.on_hand < l.qty))::int AS orders_fillable,
+    (SELECT count(*) FROM special_orders o WHERE o.customer_id = $1 AND o.status = 'arrived')::int AS parts_in,
+    (SELECT count(*) FROM special_orders o WHERE o.customer_id = $1 AND o.status = 'ordered')::int AS parts_ordered,
+    (SELECT count(*) FROM work_orders w WHERE w.customer_id = $1 AND w.status NOT IN ('picked_up','cancelled'))::int AS repairs_open,
+    (SELECT count(*) FROM work_orders w WHERE w.customer_id = $1 AND w.status = 'ready')::int AS repairs_ready,
+    COALESCE((SELECT sum(p.amount) FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.customer_id = $1 AND p.method = 'account' AND p.status = 'pending' AND s.status <> 'void'), 0)::float AS owed,
+    COALESCE((SELECT sum(p.amount) FROM payments p JOIN sales s ON s.id = p.sale_id WHERE s.customer_id = $1 AND p.method = 'account' AND p.status = 'pending' AND s.status <> 'void'
+      AND p.created_at < now() - interval '30 days'), 0)::float AS past_due,
+    (SELECT credit_limit FROM customers WHERE id = $1)::float AS credit_limit`, [id]);
+  res.json(g);
+}));
+
+// Everything a customer bought, line by line (paid sales), for the "What they bought" report
+r.get('/customers/:id/bought', wrap(async (req, res) => {
+  const from = dateOrNull(req.query.from), to = dateOrNull(req.query.to);
+  res.json(await db.all(`SELECT s.id AS sale_id, s.number, (COALESCE(s.paid_at, s.created_at) AT TIME ZONE 'America/Chicago')::date AS day,
+      l.kind, l.part_no, l.description, l.serial, l.qty::float, l.price::float, round(l.qty * l.price, 2)::float AS amount, i.brand
+    FROM sales s JOIN sale_lines l ON l.sale_id = s.id LEFT JOIN items i ON i.id = l.item_id
+    WHERE s.customer_id = $1 AND s.status = 'paid' AND s.kind = 'sale' AND l.kind <> 'fee'
+      AND ($2::date IS NULL OR (COALESCE(s.paid_at, s.created_at) AT TIME ZONE 'America/Chicago')::date >= $2)
+      AND ($3::date IS NULL OR (COALESCE(s.paid_at, s.created_at) AT TIME ZONE 'America/Chicago')::date <= $3)
+    ORDER BY day DESC, s.number DESC, l.id LIMIT 5000`, [Number(req.params.id), from, to]));
+}));
+
 r.get('/customers/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   const c = await db.one(`SELECT ${CUST_COLS} FROM customers c WHERE c.id = $1`, [id]);
