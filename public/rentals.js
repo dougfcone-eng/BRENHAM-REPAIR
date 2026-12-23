@@ -107,6 +107,17 @@ function tripCols(hand, withTag) {
   ];
 }
 
+// Change history on a Tag sheet: every change to the unit and its trips, newest first, kept for good
+function rentChanges(u) {
+  const list = u.changes || [];
+  const when = d => new Date(d).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return `<div class="panel rchanges" style="margin-top:14px"><h3 style="margin-top:0">Change history for ${esc(u.tag)}</h3>
+    <p class="hint" style="margin-top:0">Every change made on the Demo mowers sheet or this sheet, newest first, with who made it. It can't be edited or deleted.</p>
+    ${list.length ? `<div class="scroll"><table class="wtbl"><thead><tr><th>When</th><th>Who</th><th>Trip</th><th>What changed</th><th>Was</th><th>Now</th></tr></thead><tbody>
+      ${list.map(h => `<tr><td style="white-space:nowrap">${when(h.at)}</td><td>${esc(h.staff_name || '')}</td><td>${esc(h.renter_name || '')}</td><td><b>${esc(h.what)}</b></td><td class="mut">${esc(h.from_v)}</td><td>${esc(h.to_v)}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="mut" style="margin:0">No changes yet. Changes made from now on show here.</p>'}</div>`;
+}
+
 // ---------- Roles: a trip row has no color until a role is picked. Each person can choose their own color for each role. ----------
 const rentRoles = () => (app.cache.rent && app.cache.rent.roles) || [];
 const roleColor = k => { const r = rentRoles().find(x => x.k === k); return r ? (((app.prefs || {}).row_colors || {})[k] || r.color) : ''; };
@@ -355,7 +366,7 @@ async function pageRentals(which) {
     ${colsPanel(tkey, cols)}
     <div class="scroll"><table class="wtbl rsheet ${colsFixed(tkey)}" data-colkey="${tkey}" style="${colsWidth(tkey, shown, 160)}--sheethead:${SHEET_GREEN}" data-head="1"><thead><tr>${gearTh(tkey)}${thCells(tkey, shown)}<th class="noprint actth" style="width:160px"></th></tr></thead>
       <tbody>${rows || '<tr><td colspan="20" class="mut">No units yet. A manager can add them, or bring in your demo spreadsheet below.</td></tr>'}</tbody></table></div>
-    <p class="hint">Tap a cell to type in it. Tap a tag, or its tab at the top, to open that unit's sheet.${isMgr() ? '' : ' Only a manager can change a unit\'s details.'}</p>
+    <p class="hint">This sheet is how things stand now. Tap a cell to type in it. Every change made here is kept for good in that unit's Change history on its Tag sheet. Tap a tag, or its tab at the top, to open it.${isMgr() ? '' : ' Only a manager can change a unit\'s details.'}</p>
     <div class="panel" style="margin-top:16px"><h3 style="margin-top:0">Wait list for the first one available</h3>
       ${anyWaits.length ? `<div class="list">${anyWaits.map(w => `<div class="c-y" style="display:flex;gap:10px;align-items:center;justify-content:space-between"><span><b>${esc(w.customer_name || w.renter_name)}</b>${w.note ? ' · ' + esc(w.note) : ''} <small class="mut">since ${fmtDate(w.created_at)}</small></span><button class="sm" data-act="rentwaitdel" data-id="${w.id}">Remove</button></div>`).join('')}</div>` : '<p class="mut" style="margin:0">Nobody.</p>'}
       ${rentWaitForm('')}</div>
@@ -405,7 +416,7 @@ async function pageRental(id) {
         ${isMgr() ? `<td class="noprint"><button class="sm" data-act="renttripfix" data-id="${t.id}">Fix</button></td>` : ''}</tr>
         <tr id="rtf${t.id}" hidden><td colspan="20"></td></tr>`).join('') || '<tr><td colspan="20" class="mut">No trips yet.</td></tr>'}
       </tbody></table></div>
-    <p class="hint">${closed.length} trips · ${hr(Math.round(totalHrs * 10) / 10)} hours used. Only a manager can fix a trip's hours or dates, and every fix is kept in Activity.</p>
+    <p class="hint">${closed.length} trips · ${hr(Math.round(totalHrs * 10) / 10)} hours used. Only a manager can fix a trip's hours or dates. Every change is kept in the Change history below.</p>
     ${u.status === 'out' ? `<form class="form panel" data-form="rentin" style="max-width:none;margin-top:14px"><h3 style="margin-top:0">Check it back in</h3>
         <p>Out to <b>${esc(u.customer_name || u.renter_name || 'not filled in')}</b>${u.out_on ? ` since ${fmtDate(u.out_on)}` : ''} at <b>${hr(u.hours_out)}</b> hours · ${esc(BILLING[u.billing] || '')}</p>
         <div class="row"><label>Date back<input type="date" name="in_on" value="${today()}"></label><label>Hours on the meter now<input name="hours_in" inputmode="decimal" required placeholder="${hr(u.hours_out)} or more"></label>
@@ -413,7 +424,7 @@ async function pageRental(id) {
         <p style="margin:6px 0"><b>How did it come back?</b></p>
         <div class="rentret">${Object.entries(RETURN).map(([k, v]) => `<label class="${RET_C[k]}"><input type="radio" name="return_status" value="${k}" ${k === 'good' ? 'checked' : ''}> ${esc(v)}</label>`).join('')}</div>
         <div class="row"><label>Billing<select name="billing">${opts(BILLING, u.billing)}</select></label><label>Notes (what was done, damage, mud…)<input name="notes" placeholder="Sharpened blades, topped off oil"></label></div>
-        <p class="hint">Service needed or Repair needed puts it in the shop until someone taps Ready to go.</p>
+        <p class="hint">Service Needed or Repair Needed marks it REPAIR until someone changes it to Available.</p>
         <button class="pri" style="min-height:58px;font-size:18px">Check in ${esc(u.tag)}</button></form>` : ''}
 
     ${u.status === 'shop' ? `<div class="panel c-o" style="margin-top:14px"><p style="margin-top:0"><b>In for REPAIR</b>${u.repair_status ? ` · ${esc(app.cache.rent.labels.REPAIR[u.repair_status])}` : ''}. When the work is done, change it to Available.</p><button class="pri" data-act="rentready" style="min-height:56px;font-size:18px">Change to Available</button></div>` : ''}
@@ -429,7 +440,8 @@ async function pageRental(id) {
 
     <div class="panel" style="margin-top:14px"><h3 style="margin-top:0">Wait list for ${esc(u.tag)}</h3>
       ${waits.filter(w => w.unit_id).map(w => `<p style="display:flex;justify-content:space-between;gap:10px"><span><b>${esc(w.customer_name || w.renter_name)}</b>${w.note ? ' · ' + esc(w.note) : ''}</span><button class="sm" data-act="rentwaitdel" data-id="${w.id}">Remove</button></p>`).join('') || '<p class="mut" style="margin:0">Nobody waiting for this one.</p>'}
-      ${rentWaitForm(u.id)}</div>`);
+      ${rentWaitForm(u.id)}</div>
+    ${rentChanges(u)}`);
   if (want) document.querySelector(want.startsWith('in') ? '[data-form=rentin]' : '[data-form=rentout]')?.scrollIntoView({ block: 'start' });
   if (want === 'in-shop') { const r = document.querySelector('[name=return_status][value=service]'); if (r) r.checked = true; }
   document.querySelector(want.startsWith('in') ? '[name=hours_in]' : want === 'out' ? '[data-form=rentout] .rentcs' : 'x')?.focus();

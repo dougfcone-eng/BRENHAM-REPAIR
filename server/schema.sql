@@ -695,3 +695,16 @@ UPDATE rental_trips SET billing = 'paid' WHERE billing = 'invoiced';
 
 -- Roles on demo/rental trips: rows have no color until a role is picked
 ALTER TABLE rental_trips ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT '';
+
+-- Every change made to a demo/rental unit or its trips, kept for good (never edited or deleted)
+CREATE TABLE IF NOT EXISTS rental_changes (
+  id        bigserial PRIMARY KEY,
+  unit_id   integer NOT NULL REFERENCES rental_units(id),
+  trip_id   integer REFERENCES rental_trips(id),
+  staff_id  integer REFERENCES staff(id),
+  at        timestamptz NOT NULL DEFAULT now(),
+  what      text NOT NULL,
+  from_v    text NOT NULL DEFAULT '',
+  to_v      text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS rental_changes_unit ON rental_changes(unit_id, at);

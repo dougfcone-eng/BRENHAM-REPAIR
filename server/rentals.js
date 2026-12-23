@@ -179,10 +179,23 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     if (!u) throw new Bad('Unit not found.', 404);
     u.history = await db.all(`SELECT t.*, c.name AS customer_name, s.name AS created_by_name FROM rental_trips t LEFT JOIN customers c ON c.id = t.customer_id
       LEFT JOIN staff s ON s.id = t.created_by WHERE t.unit_id = $1 ORDER BY t.open, t.id`, [u.id]);
+    u.changes = await db.all(`SELECT h.*, s.name AS staff_name, t.renter_name FROM rental_changes h LEFT JOIN staff s ON s.id = h.staff_id
+      LEFT JOIN rental_trips t ON t.id = h.trip_id WHERE h.unit_id = $1 ORDER BY h.at DESC, h.id DESC LIMIT 2000`, [u.id]);
     u.wait_list = await db.all('SELECT w.*, c.name AS customer_name FROM rental_waits w LEFT JOIN customers c ON c.id = w.customer_id WHERE w.unit_id = $1 OR w.unit_id IS NULL ORDER BY w.id', [u.id]);
     res.json(u);
   }));
 
+  // Change history: every change to a unit or its trips is kept for good on that unit's Tag sheet
+  const showV = v => (v == null || v === '' ? '' : v instanceof Date ? v.toISOString().slice(0, 10) : /^-?\d+\.\d+$/.test(String(v)) ? String(Number(v)) : String(v));
+  const hist = (staffId, unitId, tripId, what, from, to, c) => {
+    if (showV(from) === showV(to)) return null;
+    const sql = 'INSERT INTO rental_changes(unit_id, trip_id, staff_id, what, from_v, to_v) VALUES ($1,$2,$3,$4,$5,$6)';
+    const args = [unitId, tripId || null, staffId, what, showV(from).slice(0, 500), showV(to).slice(0, 500)];
+    return c ? c.query(sql, args) : db.q(sql, args);
+  };
+  const UNIT_NAMES = { tag: 'Tag', kind: 'Kind', description: 'Unit', model_no: 'Model #', serial: 'Serial #', owner: 'Demo or rental', hours: 'Hours', swap_at: 'Swap at hours', notes: 'Unit notes', status: 'Status' };
+  const TRIP_NAMES = { renter_name: "Renter's name", out_on: 'Date out', in_on: 'Date in', hours_out: 'Hours out', hours_in: 'Hours in', invoice_no: 'Invoice number', notes: 'Notes', end_unit: 'Unit model # & serial # (end of term)', billing: 'Billing status', return_status: 'Return status' };
+  const tripShown = (k, v) => (k === 'billing' ? BILLING[v] : k === 'return_status' ? RETURN[v] : v);
   const unitFields = b => {
     const f = { tag: str(b.tag, 20), kind: b.kind === 'handheld' ? 'handheld' : 'mower', description: str(b.description, 200), model_no: str(b.model_no, 80), serial: str(b.serial, 80),
       owner: b.owner === 'rental' ? 'rental' : 'demo', hours: hrs(b.hours, 'Hours'), swap_at: hrs(b.swap_at, 'Swap at'), notes: str(b.notes, 1000) };
@@ -195,6 +208,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     const u = await db.one(`INSERT INTO rental_units(tag, kind, description, model_no, serial, owner, hours, swap_at, notes) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
       ON CONFLICT (tag) DO NOTHING RETURNING *`, Object.values(f));
     if (!u) throw new Bad('There is already a unit with that tag.');
+    await hist(req.staff.id, u.id, null, 'Unit added', '', `${f.tag} ${f.description || f.model_no}`);
     await log(req.staff.id, 'rental_add', `${f.tag} ${f.description || f.model_no}`);
     res.json(u);
   }));
@@ -202,10 +216,12 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     const b = req.body || {};
     const f = unitFields(b);
     const retire = b.retired === undefined ? null : !!b.retired;
+    const before = await db.one('SELECT * FROM rental_units WHERE id=$1', [Number(req.params.id)]);
     const u = await db.one(`UPDATE rental_units SET tag=$2, kind=$3, description=$4, model_no=$5, serial=$6, owner=$7, hours=$8, swap_at=$9, notes=$10,
         status = CASE WHEN $11::boolean IS TRUE AND status <> 'out' THEN 'retired' WHEN $11::boolean IS FALSE AND status = 'retired' THEN 'available' ELSE status END
       WHERE id=$1 RETURNING *`, [Number(req.params.id), ...Object.values(f), retire]);
     if (!u) throw new Bad('Unit not found.', 404);
+    for (const k of Object.keys(UNIT_NAMES)) await hist(req.staff.id, u.id, null, UNIT_NAMES[k], k === 'status' ? STATUS[before[k]] || before[k] : before[k], k === 'status' ? STATUS[u[k]] || u[k] : u[k]);
     await log(req.staff.id, 'rental_edit', `${f.tag} ${f.description || f.model_no}`);
     res.json(u);
   }));
@@ -241,6 +257,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
       await c.query("UPDATE rental_units SET status='out', hours=$2, repair_status='' WHERE id=$1", [u.id, h]);
       // Taken off the wait list when they get it
       if (who.customer_id) await c.query('DELETE FROM rental_waits WHERE customer_id=$1 AND (unit_id=$2 OR unit_id IS NULL)', [who.customer_id, u.id]);
+      await hist(req.staff.id, u.id, t.id, 'Checked out', STATUS[u.status], `Out to ${t.renter_name}, ${Number(h)} hrs, ${BILLING[billing]}`, c);
       return { u, t };
     });
     await log(req.staff.id, 'rental_out', `${out.u.tag} to ${out.t.renter_name}, ${out.t.hours_out} hrs`);
@@ -267,6 +284,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
         [t.id, dateOrNull(b.in_on), h, ret, str(b.invoice_no, 40), billing, notes]);
       const status = ret === 'service' || ret === 'repair' ? 'shop' : 'available';
       await c.query("UPDATE rental_units SET status=$2, hours=$3, repair_status = CASE WHEN $2 = 'shop' THEN 'awaiting' ELSE '' END WHERE id=$1", [u.id, status, h]);
+      await hist(req.staff.id, u.id, t.id, 'Checked in', `Out to ${t.renter_name}`, `${STATUS[status]}: ${Number(h)} hrs, ${RETURN[ret]}${b.invoice_no ? ', invoice ' + str(b.invoice_no, 40) : ''}`, c);
       return { u, t, h, status, ret };
     });
     await log(req.staff.id, 'rental_in', `${out.u.tag} from ${out.t.renter_name}, ${out.h} hrs, ${RETURN[out.ret]}`);
@@ -282,6 +300,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     if (u.status === 'retired') throw new Bad(`${u.tag} is no longer in the fleet.`);
     await db.q(`UPDATE rental_units SET status=$2, repair_status = CASE WHEN $2 = 'shop' THEN COALESCE(NULLIF(repair_status,''), 'awaiting')
       WHEN status = 'shop' THEN 'complete' ELSE repair_status END WHERE id=$1`, [id, to]);
+    await hist(req.staff.id, u.id, null, 'Status', STATUS[u.status], STATUS[to]);
     await log(req.staff.id, 'rental_status', `${u.tag}: ${STATUS[u.status] || u.status} → ${STATUS[to]}`);
   }
   r.post('/rentals/:id/status', counter, wrap(async (req, res) => { await setStatus(req, Number(req.params.id), (req.body || {}).status); res.json({ ok: true }); }));
@@ -289,8 +308,10 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
   r.post('/rentals/:id/repair', counter, wrap(async (req, res) => {
     const v = (req.body || {}).repair_status;
     if (v !== '' && !REPAIR[v]) throw new Bad('Pick Awaiting Start, In-Progress or Complete.');
-    const u = await db.one('UPDATE rental_units SET repair_status=$2 WHERE id=$1 RETURNING tag', [Number(req.params.id), v]);
+    const old = await db.one('SELECT repair_status FROM rental_units WHERE id=$1', [Number(req.params.id)]);
+    const u = await db.one('UPDATE rental_units SET repair_status=$2 WHERE id=$1 RETURNING id, tag', [Number(req.params.id), v]);
     if (!u) throw new Bad('Unit not found.', 404);
+    await hist(req.staff.id, u.id, null, 'Repair status', REPAIR[old.repair_status] || '', REPAIR[v] || '');
     await log(req.staff.id, 'rental_repair', `${u.tag}: ${REPAIR[v] || 'blank'}`);
     res.json({ ok: true });
   }));
@@ -325,6 +346,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     await db.q(`UPDATE rental_trips SET ${f} = $2, customer_id = $3 WHERE id = $1`, [t.id, val, cid]);
     if (f === 'hours_out' && t.open) await db.q('UPDATE rental_units SET hours = $2 WHERE id = $1', [t.unit_id, val]);
     const shown = x => (x == null ? 'blank' : x instanceof Date ? x.toISOString().slice(0, 10) : String(x));
+    await hist(req.staff.id, t.unit_id, t.id, TRIP_NAMES[f], t[f], val);
     await log(req.staff.id, 'rental_cell', `${t.tag} trip ${t.id} ${f}: ${shown(t[f])} → ${shown(val)}`);
     res.json({ ok: true });
   }));
@@ -336,6 +358,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     const val = cellVal(UNIT_CELLS[f], v, 'Hours');
     if (f === 'description' && !val && !u.model_no) throw new Bad('Type what the machine is.');
     await db.q(`UPDATE rental_units SET ${f} = $2 WHERE id = $1`, [u.id, f === 'hours' ? val : val || '']);
+    await hist(req.staff.id, u.id, null, UNIT_NAMES[f], u[f], val);
     await log(req.staff.id, 'rental_cell', `${u.tag} ${f}: ${u[f] ?? 'blank'} → ${val ?? 'blank'}`);
     res.json({ ok: true });
   }));
@@ -376,17 +399,20 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
       if (b.role !== '' && !role) throw new Bad('Pick a role from the list.');
       await db.q('UPDATE rental_trips SET role=$2 WHERE id=$1', [t.id, b.role]);
       const old = roles.find(x => x.k === t.role);
+      await hist(req.staff.id, t.unit_id, t.id, 'Role', old ? old.name : '', role ? role.name : '');
       await log(req.staff.id, 'rental_role', `${t.tag} ${t.renter_name}: ${old ? old.name : 'no role'} → ${role ? role.name : 'no role'}`);
     }
     if (b.billing !== undefined) {
       if (!BILLING[b.billing]) throw new Bad('Pick Paid, Un-paid or No Charge.');
       await db.q('UPDATE rental_trips SET billing=$2 WHERE id=$1', [t.id, b.billing]);
+      await hist(req.staff.id, t.unit_id, t.id, 'Billing status', BILLING[t.billing] || '', BILLING[b.billing]);
       await log(req.staff.id, 'rental_billing', `${t.tag} ${t.renter_name}: ${BILLING[t.billing] || ''} → ${BILLING[b.billing]}`);
     }
     if (b.return_status !== undefined) {
       if (t.open) throw new Bad('Check the unit in to set how it came back.');
       if (b.return_status !== '' && !RETURN[b.return_status]) throw new Bad('Pick Good, Service Needed, Repair Needed or Other.');
       await db.q('UPDATE rental_trips SET return_status=$2 WHERE id=$1', [t.id, b.return_status || null]);
+      await hist(req.staff.id, t.unit_id, t.id, 'Return status', RETURN[t.return_status] || '', RETURN[b.return_status] || '');
       await log(req.staff.id, 'rental_return', `${t.tag} ${t.renter_name}: ${RETURN[t.return_status] || 'blank'} → ${RETURN[b.return_status] || 'blank'}`);
     }
     res.json({ ok: true });
@@ -404,6 +430,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
       return_status: b.return_status !== undefined ? (RETURN[b.return_status] ? b.return_status : null) : t.return_status };
     await db.q(`UPDATE rental_trips SET renter_name=$2, out_on=$3, in_on=$4, hours_out=$5, hours_in=$6, invoice_no=$7, notes=$8, end_unit=$9, billing=$10, return_status=$11 WHERE id=$1`,
       [t.id, ...Object.values(f)]);
+    for (const k of Object.keys(f)) await hist(req.staff.id, t.unit_id, t.id, TRIP_NAMES[k], tripShown(k, t[k]), tripShown(k, f[k]));
     await log(req.staff.id, 'rental_trip_edit', `trip ${t.id}: ${t.hours_out ?? ''}-${t.hours_in ?? ''} → ${f.hours_out ?? ''}-${f.hours_in ?? ''}`);
     res.json({ ok: true });
   }));
@@ -416,10 +443,14 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
       return (await c.query('INSERT INTO rental_waits(unit_id, customer_id, renter_name, note) VALUES ($1,$2,$3,$4) RETURNING *',
         [Number(b.unit_id) || null, who.customer_id, who.renter_name, str(b.note, 300)])).rows[0];
     });
+    if (w.unit_id) await hist(req.staff.id, w.unit_id, null, 'Wait list', '', `Added ${w.renter_name}`);
+    await log(req.staff.id, 'rental_wait', `Wait list: added ${w.renter_name}`);
     res.json(w);
   }));
   r.delete('/rental-waits/:id', counter, wrap(async (req, res) => {
-    await db.q('DELETE FROM rental_waits WHERE id=$1', [Number(req.params.id)]);
+    const w = await db.one('DELETE FROM rental_waits WHERE id=$1 RETURNING *', [Number(req.params.id)]);
+    if (w && w.unit_id) await hist(req.staff.id, w.unit_id, null, 'Wait list', w.renter_name, `Taken off: ${w.renter_name}`);
+    if (w) await log(req.staff.id, 'rental_wait', `Wait list: took off ${w.renter_name}`);
     res.json({ ok: true });
   }));
 
