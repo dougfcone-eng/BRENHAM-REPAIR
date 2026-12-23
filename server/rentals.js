@@ -140,6 +140,8 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
   };
   const UNIT_LIST = `SELECT u.*, t.id AS trip_id, t.renter_name, t.customer_id, c.name AS customer_name, t.out_on, t.hours_out, t.billing,
       (SELECT count(*)::int FROM rental_waits w WHERE w.unit_id = u.id) AS waits,
+      (SELECT string_agg(COALESCE(wc.name, w.renter_name), ', ' ORDER BY w.id) FROM rental_waits w LEFT JOIN customers wc ON wc.id = w.customer_id WHERE w.unit_id = u.id) AS wait_names,
+      (SELECT row_to_json(l) FROM (SELECT x.return_status, x.notes, x.in_on, x.hours_in FROM rental_trips x WHERE x.unit_id = u.id AND NOT x.open ORDER BY x.id DESC LIMIT 1) l) AS last_trip,
       (SELECT count(*)::int FROM rental_trips x WHERE x.unit_id = u.id AND NOT x.open) AS trips
     FROM rental_units u LEFT JOIN rental_trips t ON t.unit_id = u.id AND t.open LEFT JOIN customers c ON c.id = t.customer_id`;
 
@@ -154,7 +156,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     const u = await db.one(`${UNIT_LIST} WHERE u.id = $1`, [Number(req.params.id)]);
     if (!u) throw new Bad('Unit not found.', 404);
     u.history = await db.all(`SELECT t.*, c.name AS customer_name, s.name AS created_by_name FROM rental_trips t LEFT JOIN customers c ON c.id = t.customer_id
-      LEFT JOIN staff s ON s.id = t.created_by WHERE t.unit_id = $1 ORDER BY t.open DESC, t.id DESC`, [u.id]);
+      LEFT JOIN staff s ON s.id = t.created_by WHERE t.unit_id = $1 ORDER BY t.open, t.id`, [u.id]);
     u.wait_list = await db.all('SELECT w.*, c.name AS customer_name FROM rental_waits w LEFT JOIN customers c ON c.id = w.customer_id WHERE w.unit_id = $1 OR w.unit_id IS NULL ORDER BY w.id', [u.id]);
     res.json(u);
   }));

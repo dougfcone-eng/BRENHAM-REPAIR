@@ -207,7 +207,7 @@ async function route(keep) {
   if (!app.me) return showLogin();
   app.seq++;
   const h = location.hash.replace(/^#\/?/, '');
-  const [page, id, sub] = h.split('/');
+  const [page, id, sub] = h.split('?')[0].split('/');
   if (keep !== true) window.scrollTo(0, 0);
   try {
     if (!page) return await pageHome();
@@ -215,7 +215,7 @@ async function route(keep) {
     if (page === 'reports') return await pageReports();
     if (page === 'po') return id && id !== 'closed' ? await pagePo(Number(id)) : await pagePoList(id);
     if (page === 'suppliers') return await pageSuppliers();
-    if (page === 'rentals') return await pageRentals();
+    if (page === 'rentals') return await pageRentals(id);
     if (page === 'rental') return await pageRental(Number(id));
     if (page === 'repairs') return await pageBoard(id, sub);
     if (page === 'repair') return await pageRepair(Number(id));
@@ -1343,7 +1343,9 @@ const FORM = {
 
 document.addEventListener('click', e => {
   const jump = e.target.closest('[data-href]');
-  if (jump) { e.preventDefault(); location.hash = jump.dataset.href; return; }
+  // A link or button inside a tappable row does its own thing
+  const inner = e.target.closest('a, button, input, select, label, [data-act]');
+  if (jump && !(inner && inner !== jump && jump.contains(inner))) { e.preventDefault(); location.hash = jump.dataset.href; return; }
   const el = e.target.closest('[data-act]');
   if (!el || el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'button') return;
   if (el.tagName === 'A' || el.tagName === 'BUTTON' || el.closest('a')) e.preventDefault();

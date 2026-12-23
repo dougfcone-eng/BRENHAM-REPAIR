@@ -13,29 +13,120 @@ function swapNote(u) {
   return `<small class="mut">Swap at ${hr(u.swap_at)} hours</small>`;
 }
 
-async function pageRentals() {
+// Sheet tabs across the top, like the workbook: the summary, then one per tag
+function rentTabs(units, active) {
+  const mowers = units.filter(u => u.kind !== 'handheld'), hand = units.filter(u => u.kind === 'handheld');
+  const tab = (href, label, on, cls = '') => `<a href="${href}" class="${cls}" ${on ? 'aria-current="page"' : ''}>${label}</a>`;
+  return `<nav class="subnav rsheets" aria-label="Sheets">${tab('#/rentals', 'Demo mowers', active === 'mowers')}
+    ${mowers.map(u => tab('#/rental/' + u.id, 'Tag ' + esc(u.tag), active === u.id, RENT_ST[u.status][1])).join('')}
+    ${hand.length ? tab('#/rentals/handheld', 'Demo 2-stroke', active === 'handheld') : ''}${hand.map(u => tab('#/rental/' + u.id, esc(u.tag), active === u.id, RENT_ST[u.status][1])).join('')}</nav>`;
+}
+const rentStatusCell = u => `<td class="rst ${RENT_ST[u.status][1]}"><b>${u.status === 'available' ? 'Available' : u.status === 'out' ? 'Out' : u.status === 'shop' ? 'In shop' : 'Retired'}</b></td>`;
+const rentRepair = u => (u.status === 'shop' && u.last_trip ? `${esc(app.cache.rent.labels.RETURN[u.last_trip.return_status] || '')}${u.last_trip.notes ? ': ' + esc(u.last_trip.notes) : ''}` : '');
+
+// Column setup: the gear on the left of a sheet opens a list of its columns to show, hide and reorder.
+// Saved once for the whole shop (a shop setting, so managers and the owner change it).
+function colsLoad(key, cols) {
+  const saved = (app.settings.sheet_columns || {})[key] || [];
+  const byK = Object.fromEntries(cols.map(c => [c.k, c]));
+  const out = saved.filter(x => byK[x.k]).map(x => ({ k: x.k, on: !!x.on }));
+  for (const c of cols) if (!out.some(x => x.k === c.k)) out.push({ k: c.k, on: !c.off }); // columns added later go at the end
+  return out;
+}
+function colsShown(key, cols) {
+  const byK = Object.fromEntries(cols.map(c => [c.k, c]));
+  const shown = colsLoad(key, cols).filter(x => x.on).map(x => byK[x.k]);
+  return shown.length ? shown : cols.filter(c => !c.off);
+}
+const gearTh = key => !isMgr() ? '<th class="noprint gearth"></th>' : `<th class="noprint gearth"><button class="gear" data-act="colsopen" data-key="${key}" title="Choose and order the columns" aria-label="Choose and order the columns">⚙</button></th>`;
+function colsPanel(key, cols) {
+  if (app.cache.colsOpen !== key) return '';
+  const byK = Object.fromEntries(cols.map(c => [c.k, c]));
+  const list = colsLoad(key, cols);
+  return `<div class="panel colspanel noprint"><h3 style="margin-top:0">Columns</h3>
+    <p class="hint" style="margin-top:0">Check the columns to show. Use the arrows to move a column left or right across the top. Saved for everyone in the shop.</p>
+    ${list.map((x, i) => `<div class="colrow"><label class="chk"><input type="checkbox" data-act="colson" data-key="${key}" data-k="${x.k}" ${x.on ? 'checked' : ''}> ${esc(byK[x.k].label)}</label>
+      <span><button class="sm" data-act="colsmove" data-key="${key}" data-k="${x.k}" data-d="-1" ${i ? '' : 'disabled'} aria-label="Move up">▲</button><button class="sm" data-act="colsmove" data-key="${key}" data-k="${x.k}" data-d="1" ${i < list.length - 1 ? '' : 'disabled'} aria-label="Move down">▼</button></span></div>`).join('')}
+    <div class="acts" style="justify-content:flex-start"><button class="pri" data-act="colsopen" data-key="${key}">Done</button><button data-act="colsreset" data-key="${key}">Back to the spreadsheet's columns</button></div></div>`;
+}
+async function colsSave(key, list) {
+  const all = { ...(app.settings.sheet_columns || {}) };
+  if (list) all[key] = list; else delete all[key];
+  try { app.settings = await PUT('/settings', { sheet_columns: all }); } catch (e) { oops(e); }
+  refresh();
+}
+// The panel's current list (in screen order) is read back from the page, so it holds every column
+const colsFromPanel = () => [...document.querySelectorAll('.colspanel [data-act=colson]')].map(c => ({ k: c.dataset.k, on: c.checked }));
+Object.assign(ACT, {
+  colsopen: d => { app.cache.colsOpen = app.cache.colsOpen === d.key ? null : d.key; refresh(); },
+  colson: d => {
+    const l = colsFromPanel();
+    if (!l.some(x => x.on)) { toast('Keep at least one column.'); refresh(); return; }
+    colsSave(d.key, l);
+  },
+  colsmove: d => {
+    const l = colsFromPanel(), i = l.findIndex(x => x.k === d.k), j = i + Number(d.d);
+    if (i < 0 || j < 0 || j >= l.length) return;
+    [l[i], l[j]] = [l[j], l[i]];
+    colsSave(d.key, l);
+  },
+  colsreset: d => { toast('Columns back to the spreadsheet layout'); colsSave(d.key, null); }
+});
+
+async function pageRentals(which) {
   if (!isCounter()) { location.hash = '#/'; return; }
   loading('#/sales');
   const d = app.cache.rent = await GET('/rentals' + (app.cache.rentAll ? '?all=1' : ''));
-  const count = s => d.units.filter(u => u.status === s).length;
-  const card = u => {
-    const days = rentDays(u.out_on);
-    return `<a href="#/rental/${u.id}" class="rentcard ${RENT_ST[u.status][1]}">
-      <span class="rtag">${esc(u.tag)}</span>
-      <b>${esc(rentWhat(u))}</b>
-      <span>${u.serial ? `S/N ${esc(u.serial)} · ` : ''}${hr(u.hours)} hrs${u.owner === 'rental' ? ' · shop-owned rental' : ' · demo'}</span>
-      ${u.status === 'out' ? `<span class="rout">Out to <b>${esc(u.customer_name || u.renter_name || 'not filled in')}</b>${u.out_on ? ` since ${fmtDate(u.out_on)} (${days} day${days === 1 ? '' : 's'})` : ''}</span>` : ''}
-      ${swapNote(u)}${u.waits ? `<span class="rwait">${u.waits} waiting</span>` : ''}
-      ${pill(RENT_ST[u.status])}</a>`;
-  };
+  const hand = which === 'handheld';
+  const list = d.units.filter(u => (u.kind === 'handheld') === hand);
+  const count = s => list.filter(u => u.status === s).length;
+  const B = d.labels.BILLING;
+  const who = u => (u.status === 'out' ? (u.customer_id ? `<a href="#/customer/${u.customer_id}">${esc(u.customer_name || u.renter_name)}</a>` : esc(u.renter_name || '')) : '');
+  const act = u => `<td class="noprint">${u.status === 'out' ? `<a class="btnlink sm c-b" href="#/rental/${u.id}?in">Check in</a>` : u.status === 'available' ? `<a class="btnlink sm" href="#/rental/${u.id}?out">Check out</a>` : u.status === 'shop' ? `<button class="sm" data-act="rentreadyid" data-id="${u.id}">Ready</button>` : ''}</td>`;
+  const C = (k, label, cell, extra = {}) => ({ k, label, cell, ...extra });
+  const outDate = u => (u.status === 'out' && u.out_on ? fmtDate(u.out_on) : '');
+  const cols = hand ? [
+    C('model', 'Model', u => `<td><b>${esc(u.model_no || u.description)}</b></td>`),
+    C('serial', 'Serial #', u => `<td class="mono">${esc(u.serial)}</td>`),
+    C('status', 'Status', rentStatusCell),
+    C('renter', "Renter's name", u => `<td>${who(u)}</td>`),
+    C('out', 'Date out', u => `<td>${outDate(u)}</td>`),
+    C('in', 'Date in', u => `<td>${u.status !== 'out' && u.last_trip?.in_on ? fmtDate(u.last_trip.in_on) : ''}</td>`),
+    C('billing', 'Billing status', u => `<td>${u.status === 'out' ? esc(B[u.billing] || '') : ''}</td>`),
+    C('repair', 'Repair status (if needed)', u => `<td>${rentRepair(u)}</td>`),
+    C('wait', 'Wait list (1st available)', u => `<td>${esc(u.wait_names || '')}</td>`),
+    C('days', 'Days out', u => `<td class="n">${u.status === 'out' && u.out_on ? rentDays(u.out_on) : ''}</td>`, { off: true, n: 1 }),
+    C('notes', 'Unit notes', u => `<td>${esc(u.notes || '')}</td>`, { off: true })
+  ] : [
+    C('tag', 'Tag', u => `<td class="rtagc"><b>${esc(u.tag)}</b></td>`),
+    C('unit', 'Unit', u => `<td>${esc(rentWhat(u))}${u.swap_at != null && u.hours != null && Number(u.swap_at) - Number(u.hours) <= 50 ? `<br>${swapNote(u)}` : ''}</td>`),
+    C('status', 'Status', rentStatusCell),
+    C('renter', "Renter's name", u => `<td>${who(u)}</td>`),
+    C('out', 'Date out', u => `<td>${outDate(u)}</td>`),
+    C('hours', 'Hours out', u => `<td class="n">${hr(u.status === 'out' ? u.hours_out : u.hours)}</td>`, { n: 1 }),
+    C('billing', 'Billing status', u => `<td>${u.status === 'out' ? esc(B[u.billing] || '') : ''}</td>`),
+    C('repair', 'Repair status (if needed)', u => `<td>${rentRepair(u)}</td>`),
+    C('wait', 'Wait list (1st available)', u => `<td>${esc(u.wait_names || '')}</td>`),
+    C('model', 'Model #', u => `<td>${esc(u.model_no || '')}</td>`, { off: true }),
+    C('serial', 'Serial #', u => `<td class="mono">${esc(u.serial || '')}</td>`, { off: true }),
+    C('days', 'Days out', u => `<td class="n">${u.status === 'out' && u.out_on ? rentDays(u.out_on) : ''}</td>`, { off: true, n: 1 }),
+    C('owner', 'Demo or rental', u => `<td>${u.owner === 'rental' ? 'BRC owned rental' : 'Demo'}</td>`, { off: true }),
+    C('notes', 'Unit notes', u => `<td>${esc(u.notes || '')}</td>`, { off: true })
+  ];
+  const tkey = hand ? 'rent_hand' : 'rent_mowers';
+  const shown = colsShown(tkey, cols);
+  const rows = list.map(u => `<tr data-href="#/rental/${u.id}"><td class="noprint"></td>${shown.map(c => c.cell(u)).join('')}${act(u)}</tr>`).join('');
   const anyWaits = d.waits.filter(w => !w.unit_id);
   frame('#/sales', `${salesNav('#/rentals')}
-    <div class="bar"><h2>Demos & rentals</h2>
-      <span class="mut">${count('available')} ready · ${count('out')} out · ${count('shop')} in the shop</span>
+    <div class="bar"><h2>Demos & rentals</h2><span class="mut">${count('available')} available · ${count('out')} out · ${count('shop')} in the shop</span>
       ${isMgr() ? '<button data-act="rentedit" data-id="">+ Add a unit</button>' : ''}</div>
+    ${rentTabs(d.units, hand ? 'handheld' : 'mowers')}
     <div id="rentform"></div>
-    <div class="rentgrid">${d.units.map(card).join('') || '<p class="empty">No demo or rental units yet. A manager can add them, or bring in your demo spreadsheet below.</p>'}</div>
-    <div class="panel" style="margin-top:16px"><h3 style="margin-top:0">Waiting for the first one available</h3>
+    ${colsPanel(tkey, cols)}
+    <div class="scroll"><table class="wtbl rsheet"><thead><tr>${gearTh(tkey)}${shown.map(c => `<th${c.n ? ' class="n"' : ''}>${esc(c.label)}</th>`).join('')}<th class="noprint"></th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="20" class="mut">No units yet. A manager can add them, or bring in your demo spreadsheet below.</td></tr>'}</tbody></table></div>
+    <p class="hint">Tap a row, or its tab at the top, to see that unit's sheet with every trip out.</p>
+    <div class="panel" style="margin-top:16px"><h3 style="margin-top:0">Wait list for the first one available</h3>
       ${anyWaits.length ? `<div class="list">${anyWaits.map(w => `<div class="c-y" style="display:flex;gap:10px;align-items:center;justify-content:space-between"><span><b>${esc(w.customer_name || w.renter_name)}</b>${w.note ? ' · ' + esc(w.note) : ''} <small class="mut">since ${fmtDate(w.created_at)}</small></span><button class="sm" data-act="rentwaitdel" data-id="${w.id}">Remove</button></div>`).join('')}</div>` : '<p class="mut" style="margin:0">Nobody.</p>'}
       ${rentWaitForm('')}</div>
     <p class="hint"><label class="chk" style="display:inline-flex"><input type="checkbox" data-act="rentall" ${app.cache.rentAll ? 'checked' : ''}> Show units no longer in the fleet</label></p>
@@ -62,13 +153,40 @@ async function pageRental(id) {
   const totalHrs = closed.reduce((n, t) => n + Math.max(0, used(t) || 0), 0);
   const waits = u.wait_list;
   const opts = (o, cur) => Object.entries(o).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(v)}</option>`).join('');
+  if (!app.cache.rent) app.cache.rent = await GET('/rentals');
+  const L = (k, label, cell, extra = {}) => ({ k, label, cell, ...extra });
+  const hand = u.kind === 'handheld';
+  const lcols = [
+    L('name', 'Name', t => `<td>${t.customer_id ? `<a href="#/customer/${t.customer_id}">${esc(t.customer_name || t.renter_name)}</a>` : esc(t.renter_name || '')}</td>`),
+    L('ret', `Return status of ${hand ? 'unit' : 'mower'}`, t => `<td class="rst ${t.open ? 'c-b' : RET_C[t.return_status] || ''}">${t.open ? '<b>Still out</b>' : t.return_status ? esc(RETURN[t.return_status]) : ''}</td>`),
+    L('out', 'Date out', t => `<td>${t.out_on ? fmtDate(t.out_on) : ''}</td>`),
+    L('in', 'Date in', t => `<td>${t.in_on ? fmtDate(t.in_on) : ''}</td>`),
+    L('hout', 'Hours out', t => `<td class="n">${t.hours_out == null ? '' : hr(t.hours_out)}</td>`, { n: 1, off: hand }),
+    L('hin', 'Hours in', t => `<td class="n">${t.hours_in == null ? '' : hr(t.hours_in)}${used(t) != null && used(t) < 0 ? ' <span title="Hours in is less than hours out" style="color:var(--cr)">⚠</span>' : ''}</td>`, { n: 1, off: hand }),
+    L('used', 'Hours used', t => `<td class="n">${used(t) == null || used(t) < 0 ? '' : hr(Math.round(used(t) * 10) / 10)}</td>`, { n: 1, off: true }),
+    L('days', 'Days out', t => `<td class="n">${t.out_on ? (t.in_on ? Math.max(0, Math.round((new Date(String(t.in_on).slice(0, 10)) - new Date(String(t.out_on).slice(0, 10))) / 86400000)) : rentDays(t.out_on)) : ''}</td>`, { n: 1, off: true }),
+    L('invoice', 'Invoice number (if needed)', t => `<td>${esc(t.invoice_no || '')}</td>`),
+    L('notes', 'Notes', t => `<td>${esc(t.notes || '')}${t.billing && t.billing !== 'no_charge' ? ` <small class="mut">(${esc(BILLING[t.billing])})</small>` : ''}</td>`),
+    L('billing', 'Billing status', t => `<td>${esc(BILLING[t.billing] || '')}</td>`, { off: true })
+  ];
+  const lkey = hand ? 'rent_log_hand' : 'rent_log';
+  const lshown = colsShown(lkey, lcols);
+  const want = (location.hash.split('?')[1] || '');
   frame('#/sales', `${salesNav('#/rentals')}
-    <div class="bar"><h2><span class="rtag">${esc(u.tag)}</span> ${esc(rentWhat(u))}</h2>${pill(RENT_ST[u.status])}
-      ${isMgr() ? `<button data-act="rentedit" data-id="${u.id}">Change unit details</button>` : ''}</div>
+    <div class="bar"><h2>Demos & rentals</h2>${isMgr() ? `<button data-act="rentedit" data-id="${u.id}">Change unit details</button>` : ''}</div>
+    ${rentTabs(app.cache.rent.units, u.id)}
     <div id="rentform"></div>
-    <div class="panel"><p style="margin:0">${u.model_no ? `Model <b>${esc(u.model_no)}</b> · ` : ''}${u.serial ? `Serial <b class="mono">${esc(u.serial)}</b> · ` : ''}<b>${hr(u.hours)}</b> hours on the meter · ${u.owner === 'rental' ? 'Shop-owned rental' : 'Demo'}</p>
-      ${swapNote(u) ? `<p style="margin:6px 0 0">${swapNote(u)}</p>` : ''}${u.notes ? `<p class="mut" style="margin:6px 0 0">${esc(u.notes)}</p>` : ''}</div>
-
+    <div class="rsheethead ${RENT_ST[u.status][1]}"><span class="rtag">${esc(u.kind === 'handheld' ? u.tag : 'Tag ' + u.tag)}</span>
+      <b>${esc(u.model_no || u.description)}</b>${u.serial ? `<span class="mono">S# ${esc(u.serial)}</span>` : ''}${u.description && u.model_no && u.description !== u.model_no ? `<span>${esc(u.description)}</span>` : ''}
+      <span>${hr(u.hours)} hours</span><span>${u.owner === 'rental' ? 'BRC owned / Commercial rental' : 'Demo'}</span>${pill(RENT_ST[u.status])}
+      ${swapNote(u) ? `<span>${swapNote(u)}</span>` : ''}${u.notes ? `<span class="mut">${esc(u.notes)}</span>` : ''}</div>
+    ${colsPanel(lkey, lcols)}
+    <div class="scroll"><table class="wtbl rsheet rentlog"><thead><tr>${gearTh(lkey)}${lshown.map(c => `<th${c.n ? ' class="n"' : ''}>${esc(c.label)}</th>`).join('')}${isMgr() ? '<th class="noprint"></th>' : ''}</tr></thead><tbody>
+      ${u.history.map(t => `<tr class="${t.open ? 'open' : ''}"><td class="noprint"></td>${lshown.map(c => c.cell(t)).join('')}
+        ${isMgr() ? `<td class="noprint"><button class="sm" data-act="renttripfix" data-id="${t.id}">Fix</button></td>` : ''}</tr>
+        <tr id="rtf${t.id}" hidden><td colspan="20"></td></tr>`).join('') || '<tr><td colspan="20" class="mut">No trips yet.</td></tr>'}
+      </tbody></table></div>
+    <p class="hint">${closed.length} trips · ${hr(Math.round(totalHrs * 10) / 10)} hours used. Only a manager can fix a trip's hours or dates, and every fix is kept in Activity.</p>
     ${u.status === 'out' ? `<form class="form panel" data-form="rentin" style="max-width:none;margin-top:14px"><h3 style="margin-top:0">Check it back in</h3>
         <p>Out to <b>${esc(u.customer_name || u.renter_name || 'not filled in')}</b>${u.out_on ? ` since ${fmtDate(u.out_on)}` : ''} at <b>${hr(u.hours_out)}</b> hours · ${esc(BILLING[u.billing] || '')}</p>
         <div class="row"><label>Date back<input type="date" name="in_on" value="${today()}"></label><label>Hours on the meter now<input name="hours_in" inputmode="decimal" required placeholder="${hr(u.hours_out)} or more"></label>
@@ -92,18 +210,8 @@ async function pageRental(id) {
 
     <div class="panel" style="margin-top:14px"><h3 style="margin-top:0">Wait list for ${esc(u.tag)}</h3>
       ${waits.filter(w => w.unit_id).map(w => `<p style="display:flex;justify-content:space-between;gap:10px"><span><b>${esc(w.customer_name || w.renter_name)}</b>${w.note ? ' · ' + esc(w.note) : ''}</span><button class="sm" data-act="rentwaitdel" data-id="${w.id}">Remove</button></p>`).join('') || '<p class="mut" style="margin:0">Nobody waiting for this one.</p>'}
-      ${rentWaitForm(u.id)}</div>
-
-    <div class="panel" style="margin-top:14px"><h3 style="margin-top:0">Every trip out <small class="mut">(${closed.length} trips · ${hr(Math.round(totalHrs * 10) / 10)} hours used)</small></h3>
-      <div class="scroll"><table class="wtbl rentlog"><thead><tr><th>Renter</th><th>Came back</th><th>Out</th><th>In</th><th class="n">Hrs out</th><th class="n">Hrs in</th><th class="n">Used</th><th>Invoice</th><th>Notes</th>${isMgr() ? '<th></th>' : ''}</tr></thead><tbody>
-      ${u.history.map(t => `<tr class="${t.open ? 'open' : ''}"><td>${t.customer_id ? `<a href="#/customer/${t.customer_id}">${esc(t.customer_name || t.renter_name)}</a>` : esc(t.renter_name || '–')}</td>
-        <td>${t.open ? pill(['Still out', 'c-b']) : t.return_status ? pill([RETURN[t.return_status], RET_C[t.return_status]]) : '–'}</td>
-        <td>${t.out_on ? fmtDate(t.out_on) : '–'}</td><td>${t.in_on ? fmtDate(t.in_on) : '–'}</td><td class="n">${hr(t.hours_out)}</td><td class="n">${hr(t.hours_in)}</td>
-        <td class="n">${used(t) == null ? '–' : used(t) < 0 ? '<span title="Hours in is less than hours out" style="color:var(--cr)">check</span>' : hr(Math.round(used(t) * 10) / 10)}</td>
-        <td>${esc(t.invoice_no || '')}</td><td>${esc(t.notes || '')}${t.billing && t.billing !== 'no_charge' ? ` <small class="mut">(${esc(BILLING[t.billing])})</small>` : ''}</td>
-        ${isMgr() ? `<td><button class="sm" data-act="renttripfix" data-id="${t.id}">Fix</button></td>` : ''}</tr>
-        <tr id="rtf${t.id}" hidden><td colspan="10"></td></tr>`).join('') || '<tr><td colspan="10" class="mut">No trips yet.</td></tr>'}
-      </tbody></table></div><p class="hint">Only a manager can fix a trip's hours or dates. Every fix is kept in Activity.</p></div>`);
+      ${rentWaitForm(u.id)}</div>`);
+  if (want) document.querySelector(want === 'in' ? '[data-form=rentin]' : '[data-form=rentout]')?.scrollIntoView({ block: 'start' });
 }
 
 function rentUnitForm(u) {
@@ -170,6 +278,7 @@ Object.assign(ACT, {
     $('#rentform').scrollIntoView({ behavior: 'smooth' });
   },
   rentformclose: () => { $('#rentform').innerHTML = ''; },
+  rentreadyid: async d => { try { await POST(`/rentals/${d.id}/ready`, {}); toast('Back to available'); refresh(); } catch (e) { oops(e); } },
   rentready: async () => { try { await POST(`/rentals/${app.cache.rentUnit.id}/ready`, {}); toast('Back on the board'); refresh(); } catch (e) { oops(e); } },
   rentwaitdel: async d => { try { await api('DELETE', '/rental-waits/' + d.id); refresh(); } catch (e) { oops(e); } },
   rentimpgo: () => rentImport(true),

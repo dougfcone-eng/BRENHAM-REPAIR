@@ -230,3 +230,25 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .rentret label{display:flex;align-items:center;gap:8px;padding:12px 16px;border-radius:10px;border:2px solid var(--c);background:var(--ct);font-weight:700;font-size:17px;cursor:pointer}
 .rentret input{width:22px;height:22px}
 .rentlog tr.open td{background:var(--cbt)}
+/* Demos & rentals laid out like the workbook */
+.rsheets{flex-wrap:wrap}
+.rsheets a.c-g,.rsheets a.c-b,.rsheets a.c-o,.rsheets a.c-n{border-left:6px solid var(--c)}
+.rsheet{border-collapse:collapse;width:100%;background:var(--card)}
+.rsheet th{background:var(--cnt);text-transform:uppercase;font-size:12px;letter-spacing:.03em;border:1px solid var(--line);padding:8px}
+.rsheet td{border:1px solid var(--line);padding:8px;font-size:15px}
+.rsheet tbody tr[data-href]{cursor:pointer}
+.rsheet tbody tr[data-href]:hover td{background:var(--cbt)}
+.rsheet td.rst{background:var(--ct);color:var(--c);font-weight:700}
+.rsheet .rtagc{font-size:18px;white-space:nowrap}
+.rsheet .btnlink.sm{min-height:36px;padding:0 12px;font-size:14px}
+.rsheet .btnlink.c-b{background:var(--cb);border-color:var(--cb);color:#fff}
+.rsheethead{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;padding:12px 16px;margin-bottom:10px;border:1px solid var(--line);border-left:8px solid var(--c);border-radius:10px;background:var(--card)}
+.rsheethead b{font-size:18px}
+.rsheethead .rtag{font-size:22px}
+.rsheet th.gearth,.rsheet td.noprint:first-child{width:40px;padding:4px;text-align:center}
+.gear{min-height:34px;min-width:34px;padding:0;font-size:20px;line-height:1;background:transparent;border:1px solid var(--line);border-radius:8px}
+.colspanel{max-width:560px;margin-bottom:12px}
+.colrow{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
+.colrow .chk{margin:0}
+.colrow span{display:flex;gap:6px}
+.colrow button{min-width:44px}
