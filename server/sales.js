@@ -68,14 +68,15 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       category: b.category !== undefined ? b.category : cur.category || 'part',
       list_price: n('list_price'), cost: n('cost'), on_hand: n('on_hand'), reorder_at: n('reorder_at'),
       taxable: b.taxable !== undefined ? !!b.taxable : cur.taxable ?? true,
-      active: b.active !== undefined ? !!b.active : cur.active ?? true
+      active: b.active !== undefined ? !!b.active : cur.active ?? true,
+      supplier_id: b.supplier_id !== undefined ? (Number(b.supplier_id) || null) : cur.supplier_id ?? null
     };
     if (!f.description) throw new Bad('Type what the item is.');
     if (!CATEGORIES.includes(f.category)) throw new Bad('Pick a kind of item.');
     if (f.list_price < 0 || f.cost < 0) throw new Bad('Prices cannot be below zero.');
     return f;
   }
-  const ITEM_COLS = ['old_part_nos', 'part_no', 'barcode', 'description', 'brand', 'category', 'list_price', 'cost', 'on_hand', 'reorder_at', 'taxable', 'active'];
+  const ITEM_COLS = ['old_part_nos', 'part_no', 'barcode', 'description', 'brand', 'category', 'list_price', 'cost', 'on_hand', 'reorder_at', 'taxable', 'active', 'supplier_id'];
 
   r.post('/items', manager, wrap(async (req, res) => {
     const f = itemFields(req.body || {});

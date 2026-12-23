@@ -463,10 +463,11 @@ async function pageInventory(filter) {
   if (!isCounter()) { location.hash = '#/'; return; }
   loading('#/sales');
   if (filter === 'models') return pageModelParts();
+  if (filter === 'reorder') return pageReorder();
   const list = await GET('/items' + (filter === 'low' ? '?low=1' : ''));
   frame('#/sales', `${salesNav('#/inventory')}
     <div class="bar"><label style="flex:1">Search by part number, barcode, name or brand<input id="invq" data-act-input="invfind" autocomplete="off"></label>
-      <div class="subnav" style="margin:0"><a href="#/inventory" ${filter !== 'low' ? 'aria-current="page"' : ''}>Recent</a><a href="#/inventory/low" ${filter === 'low' ? 'aria-current="page"' : ''}>Low stock</a><a href="#/inventory/models">Parts by model</a></div>
+      <div class="subnav" style="margin:0"><a href="#/inventory" ${filter !== 'low' ? 'aria-current="page"' : ''}>Recent</a><a href="#/inventory/low" ${filter === 'low' ? 'aria-current="page"' : ''}>Low stock</a><a href="#/inventory/models">Parts by model</a><a href="#/inventory/reorder">Reorder list</a><a href="#/po">Purchase orders</a></div>
       ${isMgr() ? '<button class="pri" data-act="itemedit" data-id="">+ Add an item</button>' : ''}</div>
     <div id="itemform"></div>
     <div id="invlist" class="list">${invRows(list)}</div>
@@ -488,6 +489,7 @@ function itemForm(i) {
     ${i ? '<p class="hint" style="margin-top:-4px">Change the part number above and the old one is kept here for you.</p>' : ''}
     <div class="row"><label>List price ($)<input name="list_price" inputmode="decimal" value="${v.list_price}"></label><label>Our cost ($)<input name="cost" inputmode="decimal" value="${v.cost}"></label>
       <label>On hand<input name="on_hand" inputmode="decimal" value="${v.on_hand}"></label><label>Reorder when down to<input name="reorder_at" inputmode="decimal" value="${v.reorder_at}"></label></div>
+    <label style="max-width:420px">We order it from<select name="supplier_id"><option value="">Not set</option>${(app.cache.sup?.suppliers || []).filter(x => x.active || x.id === v.supplier_id).map(x => `<option value="${x.id}" ${x.id === v.supplier_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
     <label class="chk"><input type="checkbox" name="taxable" ${v.taxable ? 'checked' : ''}> Taxable</label>
     ${i ? `<label class="chk"><input type="checkbox" name="active" ${v.active ? 'checked' : ''}> Still selling it</label>` : ''}
     <datalist id="brands3">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
@@ -594,7 +596,7 @@ Object.assign(ACT, {
   owedcancel: () => { $('#owedform').innerHTML = ''; },
   itemedit: async d => {
     let it = null;
-    if (d.id) { try { it = await GET('/items/' + d.id); } catch (e) { return oops(e); } }
+    try { if (d.id) it = await GET('/items/' + d.id); if (!app.cache.sup) app.cache.sup = await GET('/suppliers'); } catch (e) { return oops(e); }
     $('#itemform').innerHTML = itemForm(it);
     $('#itemform').scrollIntoView({ behavior: 'smooth' });
     $('#itemform input[name=description]')?.focus();
@@ -991,4 +993,144 @@ ACT.rptcsv = () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv' }));
   a.download = `unit-sales-${st.from}-to-${st.to}.csv`; document.body.appendChild(a); a.click(); a.remove();
+};
+
+// ---------- Reorder list, purchase orders and supplier order files ----------
+const PO_ST = { draft: ['Not sent yet', 'c-o'], ordered: ['Ordered', 'c-b'], received: ['Received', 'c-g'], cancelled: ['Cancelled', 'c-n'] };
+const qn = v => String(Number(v));
+const poNav = active => `<div class="subnav"><a href="#/inventory">Inventory</a><a href="#/inventory/reorder" ${active === 'reorder' ? 'aria-current="page"' : ''}>Reorder list</a><a href="#/po" ${active === 'po' ? 'aria-current="page"' : ''}>Purchase orders</a><a href="#/po/closed" ${active === 'closed' ? 'aria-current="page"' : ''}>Received and cancelled</a><a href="#/suppliers" ${active === 'sup' ? 'aria-current="page"' : ''}>Suppliers</a></div>`;
+
+async function pageReorder() {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  const [rows, sup] = await Promise.all([GET('/reorder'), GET('/suppliers')]);
+  app.cache.sup = sup; app.cache.reorder = rows;
+  const groups = {};
+  for (const r of rows) (groups[r.supplier_id || 0] = groups[r.supplier_id || 0] || []).push(r);
+  const suggest = r => Math.max(1, Number(r.reorder_at) * 2 - Number(r.on_hand) - Number(r.on_order));
+  frame('#/sales', `${salesNav('#/inventory')}${poNav('reorder')}
+    <div class="bar"><h2>Reorder list</h2><span class="mut">${rows.length} part${rows.length === 1 ? '' : 's'} at or below the reorder point</span></div>
+    <p class="hint">Check the parts to order and fix the amounts, then start the order for that supplier. Parts already on an open order show it, so nothing gets ordered twice.</p>
+    ${Object.entries(groups).map(([sid, l]) => {
+      const s = sup.suppliers.find(x => x.id === Number(sid));
+      return `<div class="panel" style="margin-top:14px"><h3 style="margin-top:0">${s ? esc(s.name) : 'No supplier set'} <small class="mut">(${l.length})</small></h3>
+        ${!s ? '<p class="warn c-o">Set "We order it from" on these parts (Inventory, tap the part) so they go on the right order.</p>' : ''}
+        <div class="scroll"><table class="wtbl"><thead><tr><th></th><th>Part</th><th class="n">On hand</th><th class="n">Reorder at</th><th class="n">On order</th><th class="n">Order</th></tr></thead><tbody>
+        ${l.map(r => { const already = Number(r.on_order) > 0; return `<tr><td><input type="checkbox" class="rochk" data-id="${r.id}" ${s && !already ? 'checked' : ''} ${s ? '' : 'disabled'} style="width:24px;height:24px"></td>
+          <td><span class="mono">${esc(r.part_no || '')}</span> ${esc([r.brand, r.description].filter(Boolean).join(' '))}</td><td class="n">${qn(r.on_hand)}</td><td class="n">${qn(r.reorder_at)}</td>
+          <td class="n">${already ? `<b>${qn(r.on_order)}</b>` : '–'}</td><td class="n"><input class="roqty" data-id="${r.id}" inputmode="decimal" value="${already ? 0 : suggest(r)}" style="width:80px;text-align:right" ${s ? '' : 'disabled'}></td></tr>`; }).join('')}
+        </tbody></table></div>
+        ${s ? `<div class="acts" style="justify-content:flex-start"><button class="pri" data-act="rostart" data-sid="${s.id}">Put checked parts on a ${esc(s.name)} order</button></div>` : ''}</div>`;
+    }).join('') || '<p class="empty">Nothing is at its reorder point. Set "Reorder when down to" on parts you keep in stock.</p>'}`);
+}
+ACT.rostart = async d => {
+  const ids = new Set(app.cache.reorder.filter(r => String(r.supplier_id) === d.sid).map(r => r.id));
+  const lines = [...document.querySelectorAll('.rochk')].filter(c => c.checked && ids.has(Number(c.dataset.id)))
+    .map(c => ({ item_id: Number(c.dataset.id), qty: Number(document.querySelector(`.roqty[data-id="${c.dataset.id}"]`).value) })).filter(l => l.qty > 0);
+  if (!lines.length) return toast('Check at least one part with an amount to order.');
+  try { const p = await POST('/po', { supplier_id: Number(d.sid), lines }); toast(p.new ? `Started PO-${p.number}` : `Added to PO-${p.number}`); location.hash = '#/po/' + p.id; } catch (e) { oops(e); }
+};
+
+async function pagePoList(which) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  const [list, sup] = await Promise.all([GET('/po' + (which === 'closed' ? '?which=closed' : '')), GET('/suppliers')]);
+  app.cache.sup = sup;
+  frame('#/sales', `${salesNav('#/inventory')}${poNav(which === 'closed' ? 'closed' : 'po')}
+    <div class="bar"><h2>Purchase orders</h2>
+      <label style="max-width:320px">Start an order for<select id="posup"><option value="">Pick a supplier</option>${sup.suppliers.filter(s => s.active).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
+      <button class="pri" data-act="ponew">+ New order</button></div>
+    <div class="list">${list.map(p => `<a href="#/po/${p.id}" class="${PO_ST[p.status][1]}"><b>PO-${p.number} · ${esc(p.supplier_name)}</b>
+      <span>${p.line_count} line${p.line_count === 1 ? '' : 's'} · ${money(p.total)} · started ${fmtDate(p.created_at)}${p.ordered_at ? ' · sent ' + fmtDate(p.ordered_at) : ''}</span>${pill(PO_ST[p.status])}</a>`).join('') || '<p class="empty">No orders here.</p>'}</div>`);
+}
+ACT.ponew = async () => {
+  const sid = $('#posup').value; if (!sid) return toast('Pick the supplier first.');
+  try { const p = await POST('/po', { supplier_id: Number(sid), lines: [] }); location.hash = '#/po/' + p.id; } catch (e) { oops(e); }
+};
+
+async function pagePo(id) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  const p = await GET('/po/' + id);
+  app.cache.po = p;
+  const draft = p.status === 'draft', open = p.status === 'ordered';
+  const left = l => Number(l.qty) - Number(l.received_qty);
+  frame('#/sales', `${salesNav('#/inventory')}${poNav('po')}
+    <div class="bar"><h2>PO-${p.number} · ${esc(p.supplier_name)}</h2>${pill(PO_ST[p.status])}</div>
+    <div class="panel" style="margin-bottom:14px"><p style="margin:0"><b>How ${esc(p.supplier_name)} takes orders:</b> ${esc(p.how_to || p.format_name)}</p>
+      ${p.max_lines && p.lines.length > p.max_lines ? `<p class="warn c-o" style="margin-bottom:0">${esc(p.supplier_name)} takes up to ${p.max_lines} lines a file, so this order downloads as ${p.files} files. Upload each one.</p>` : ''}
+      <div class="acts" style="justify-content:flex-start">
+        ${p.files ? Array.from({ length: p.files }, (_, i) => `<a class="btnlink pri" href="/api/po/${p.id}/file${p.files > 1 ? '?part=' + (i + 1) : ''}" download>Download order file${p.files > 1 ? ' ' + (i + 1) + ' of ' + p.files : ''}</a>`).join('') : ''}
+        ${p.order_url ? `<a class="btnlink" href="${esc(p.order_url)}" target="_blank" rel="noopener">Open ${esc(p.supplier_name)} website</a>` : ''}
+        <button data-act="poprint">Print the order</button>
+        ${draft ? '<button class="c-b" data-act="posent" style="min-height:52px">I sent it: mark as ordered</button>' : ''}
+        ${open && !p.lines.some(l => Number(l.received_qty) > 0) ? '<button data-act="poreopen">Back to not sent</button>' : ''}
+        ${draft || (open && !p.lines.some(l => Number(l.received_qty) > 0)) ? '<button data-act="pocancel">Cancel this order</button>' : ''}</div></div>
+    <div class="panel"><h3 style="margin-top:0">Parts on this order</h3>
+      ${p.lines.length ? `<div class="scroll"><table class="wtbl"><thead><tr><th>Part</th><th class="n">Qty</th><th class="n">Cost each</th><th>Comment (goes in the file)</th>${open || p.status === 'received' ? '<th class="n">Received</th>' : ''}${open ? '<th class="n">Got today</th>' : ''}<th></th></tr></thead><tbody>
+        ${p.lines.map(l => `<tr><td><span class="mono">${esc(l.part_no)}</span> ${esc(l.description)}${l.item_id ? `<br><small class="mut">${qn(l.on_hand ?? 0)} on hand</small>` : '<br><small class="mut">not in inventory</small>'}</td>
+          <td class="n">${draft ? `<input class="poq" data-id="${l.id}" data-f="qty" inputmode="decimal" value="${qn(l.qty)}" style="width:80px;text-align:right">` : qn(l.qty)}</td>
+          <td class="n">${draft ? `<input class="poq" data-id="${l.id}" data-f="cost" inputmode="decimal" value="${l.cost}" style="width:90px;text-align:right">` : money(l.cost)}</td>
+          <td>${draft ? `<input class="poq" data-id="${l.id}" data-f="comment" value="${esc(l.comment)}" placeholder="PO-${p.number}" style="width:160px">` : esc(l.comment || 'PO-' + p.number)}</td>
+          ${open || p.status === 'received' ? `<td class="n">${qn(l.received_qty)}</td>` : ''}
+          ${open ? `<td class="n">${left(l) > 0 ? `<input class="porx" data-id="${l.id}" inputmode="decimal" value="${qn(left(l))}" style="width:80px;text-align:right">` : '✓'}</td>` : ''}
+          <td>${draft ? `<button class="sm" data-act="polinedel" data-id="${l.id}">Remove</button>` : ''}</td></tr>`).join('')}
+        <tr><td colspan="2" class="n"><b>Total</b></td><td class="n"><b>${money(p.total)}</b></td><td colspan="4"></td></tr></tbody></table></div>`
+        : '<p class="empty">No parts yet.</p>'}
+      ${open ? '<div class="acts" style="justify-content:flex-start"><button class="pri" data-act="poreceive" style="min-height:56px;font-size:18px">Add received parts to stock</button></div><p class="hint">Change "Got today" to what actually came in. Parts that are still coming stay on the order.</p>' : ''}
+      ${draft ? `<form data-form="poadd" style="margin-top:12px"><label>Add a part (part number or name)<input id="poq" data-act-input="pofind" autocomplete="off" placeholder="Search inventory, or type a part number and tap Add"></label>
+        <div id="pores" class="pick"></div><div class="row"><label>Part number<input name="part_no" autocapitalize="characters"></label><label>Description<input name="description"></label><label>Qty<input name="qty" inputmode="decimal" value="1"></label></div><button>Add to the order</button></form>` : ''}
+    </div>
+    <div class="panel" style="margin-top:14px"><label>Note on this order<textarea id="ponote" rows="2" placeholder="Order or confirmation number, who you talked to…">${esc(p.note)}</textarea></label><button data-act="ponotesave" style="margin-top:6px">Save note</button></div>`);
+}
+document.addEventListener('change', async e => {
+  const el = e.target;
+  if (!el.classList.contains('poq')) return;
+  try { await PATCH('/po-lines/' + el.dataset.id, { [el.dataset.f]: el.value }); toast('Saved'); refresh(); } catch (er) { oops(er); }
+});
+let poT;
+document.addEventListener('input', e => {
+  if (e.target.dataset.actInput !== 'pofind') return;
+  clearTimeout(poT); const v = e.target.value.trim();
+  poT = setTimeout(async () => {
+    if (v.length < 2) { $('#pores').innerHTML = ''; return; }
+    try { const l = await GET('/items?q=' + encodeURIComponent(v));
+      $('#pores').innerHTML = l.slice(0, 12).map(i => `<div><p><b class="mono">${esc(i.part_no || '')}</b> ${esc([i.brand, i.description].filter(Boolean).join(' '))}<small>${qn(i.on_hand)} on hand · cost ${money(i.cost)}</small></p><button class="sm pri" data-act="poadditem" data-id="${i.id}">Add</button></div>`).join('') || '<p class="empty">Not in inventory. Type the part number below.</p>'; } catch (er) { oops(er); }
+  }, 250);
+});
+ACT.poadditem = async d => { try { await POST(`/po/${app.cache.po.id}/lines`, { item_id: Number(d.id), qty: 1 }); toast('Added'); refresh(); } catch (e) { oops(e); } };
+FORM.poadd = async f => { try { await POST(`/po/${app.cache.po.id}/lines`, f); toast('Added'); refresh(); } catch (e) { oops(e); } };
+ACT.polinedel = async d => { try { await api('DELETE', '/po-lines/' + d.id); refresh(); } catch (e) { oops(e); } };
+ACT.posent = async () => { if (!confirm('Mark this order as sent to ' + app.cache.po.supplier_name + '?')) return; try { await POST(`/po/${app.cache.po.id}/ordered`, {}); toast('Marked as ordered'); refresh(); } catch (e) { oops(e); } };
+ACT.poreopen = async () => { try { await POST(`/po/${app.cache.po.id}/reopen`, {}); refresh(); } catch (e) { oops(e); } };
+ACT.pocancel = async () => { if (!confirm('Cancel this order?')) return; try { await POST(`/po/${app.cache.po.id}/cancel`, {}); toast('Cancelled'); refresh(); } catch (e) { oops(e); } };
+ACT.ponotesave = async () => { try { await PATCH(`/po/${app.cache.po.id}`, { note: $('#ponote').value }); toast('Saved'); } catch (e) { oops(e); } };
+ACT.poreceive = async () => {
+  const lines = [...document.querySelectorAll('.porx')].map(i => ({ id: Number(i.dataset.id), qty: Number(i.value) })).filter(l => l.qty > 0);
+  if (!lines.length) return toast('Nothing to add.');
+  try { const r = await POST(`/po/${app.cache.po.id}/receive`, { lines }); toast(`${r.lines} part${r.lines === 1 ? '' : 's'} added to stock`); refresh(); } catch (e) { oops(e); }
+};
+ACT.poprint = () => {
+  const p = app.cache.po, shop = app.settings.shop || {};
+  printDoc(`<div class="pr"><h2>Purchase order PO-${p.number}</h2><p><b>${esc(shop.name || 'Brenham Repair Center')}</b><br>${esc(shop.address || '')}<br>${esc(shop.phone || '')}</p>
+    <p><b>To:</b> ${esc(p.supplier_name)}<br><b>Date:</b> ${fmtDate(p.ordered_at || new Date().toISOString())}</p>
+    <table><tr><td><b>Part number</b></td><td><b>Description</b></td><td class="n"><b>Qty</b></td><td class="n"><b>Cost</b></td></tr>
+    ${p.lines.map(l => `<tr><td>${esc(l.part_no)}</td><td>${esc(l.description)}</td><td class="n">${qn(l.qty)}</td><td class="n">${money(l.cost)}</td></tr>`).join('')}
+    <tr class="tt"><td colspan="3">Total</td><td class="n">${money(p.total)}</td></tr></table>${p.note ? `<p>${esc(p.note)}</p>` : ''}</div>`);
+};
+
+async function pageSuppliers() {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  const sup = app.cache.sup = await GET('/suppliers');
+  const fopts = cur => Object.entries(sup.formats).map(([k, t]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(t)}</option>`).join('');
+  const form = s => `<form class="form supform" data-form="supsave" data-id="${s ? s.id : ''}" style="max-width:none;margin:0">
+    <div class="row"><label>Name<input name="name" required value="${esc(s ? s.name : '')}"></label><label>Upload file<select name="format">${fopts(s ? s.format : 'plain')}</select></label><label>Most lines a file<input name="max_lines" inputmode="numeric" value="${s && s.max_lines ? s.max_lines : ''}" placeholder="No limit"></label></div>
+    <div class="row"><label>Ordering website<input name="order_url" value="${esc(s ? s.order_url : '')}" placeholder="https://"></label><label>How they take orders<input name="how_to" value="${esc(s ? s.how_to : '')}"></label></div>
+    ${s ? `<label class="chk"><input type="checkbox" name="active" ${s.active ? 'checked' : ''}> Still order from them</label>` : ''}
+    ${isMgr() ? `<button class="${s ? '' : 'pri'}">${s ? 'Save' : 'Add supplier'}</button>` : ''}</form>`;
+  frame('#/sales', `${salesNav('#/inventory')}${poNav('sup')}
+    <div class="bar"><h2>Suppliers</h2></div>
+    <p class="hint">${isMgr() ? 'Set how each supplier takes an uploaded order. ' : 'Only a manager can change these. '}Each part's "We order it from" (Inventory, tap the part) puts it on the right order.</p>
+    ${sup.suppliers.map(s => `<details class="panel" style="margin-top:10px"><summary><b>${esc(s.name)}</b> · ${esc(sup.formats[s.format] || '')}${s.max_lines ? ` · up to ${s.max_lines} lines` : ''} · ${s.items} part${s.items === 1 ? '' : 's'}${s.active ? '' : ' · <i>not used</i>'}</summary><div style="margin-top:10px">${form(s)}</div></details>`).join('')}
+    ${isMgr() ? `<div class="panel" style="margin-top:16px"><h3 style="margin-top:0">Add a supplier</h3>${form(null)}</div>` : ''}`);
+}
+FORM.supsave = async (f, form) => {
+  try { const id = form.dataset.id; if (id) await PATCH('/suppliers/' + id, { ...f, active: !!f.active }); else await POST('/suppliers', f); app.cache.sup = null; toast('Saved'); refresh(); } catch (e) { oops(e); }
 };

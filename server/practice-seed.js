@@ -34,6 +34,10 @@ async function seedItems() {
     await db.q(`INSERT INTO items(category, brand, part_no, barcode, description, list_price, cost, on_hand, reorder_at, taxable)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true)`, [category, brand, part, barcode, desc, list, cost, onHand, reorder]);
   }
+  // Sample parts ordered from suppliers, so the reorder list and purchase orders have something to show
+  for (const [brand, sup] of [['Toro', 'The Toro Company'], ['Scag', 'Scag'], ['ECHO', 'Texas Outdoor Power'], ['', 'Rotary']]) {
+    await db.q(`UPDATE items SET supplier_id = (SELECT id FROM suppliers WHERE name=$2) WHERE category='part' AND brand=$1`, [brand, sup]);
+  }
 }
 
 async function seedOrders() {

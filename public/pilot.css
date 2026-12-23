@@ -216,3 +216,4 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 @page rpt{size:letter landscape;margin:10mm}
 .rpt-checks .chk small{color:var(--mut);font-size:14px}
 .rpt-checks .chk.none{color:var(--mut)}
+.btnlink.pri{background:var(--y);border-color:var(--y);color:#fff}

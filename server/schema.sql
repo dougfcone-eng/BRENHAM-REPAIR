@@ -566,3 +566,60 @@ ALTER TABLE units ADD COLUMN IF NOT EXISTS invoice_no text NOT NULL DEFAULT '';
 -- Machines brought in with Flyntlok's long make names ("Scag Power Equipment") use the shop's brand name
 UPDATE units u SET brand = b.name FROM (VALUES ('Toro'), ('Scag'), ('Exmark'), ('EGO'), ('ECHO'), ('STIHL')) AS b(name)
   WHERE u.brand ~* ('^' || b.name || '\M') AND u.brand <> b.name;
+
+-- Suppliers and how each one takes an uploaded order
+CREATE TABLE IF NOT EXISTS suppliers (
+  id         serial PRIMARY KEY,
+  name       text NOT NULL UNIQUE,
+  format     text NOT NULL DEFAULT 'plain',
+  max_lines  integer,
+  order_url  text NOT NULL DEFAULT '',
+  how_to     text NOT NULL DEFAULT '',
+  active     boolean NOT NULL DEFAULT true
+);
+ALTER TABLE items ADD COLUMN IF NOT EXISTS supplier_id integer REFERENCES suppliers(id) ON DELETE SET NULL;
+INSERT INTO suppliers(name, format, max_lines, how_to)
+SELECT * FROM (VALUES
+  ('STIHL', 'plain', NULL::int, 'No file upload. Order on their site or by phone.'),
+  ('Texas Outdoor Power', 'item_qty_comment', 1000, 'CSV file (UTF-8): item number, quantity, comment. Up to 1000 lines.'),
+  ('Scag', 'item_qty', NULL, 'Upload with their Add To Cart template (CSV).'),
+  ('Medart', 'plain', NULL, 'No file upload.'),
+  ('Power Distributors', 'plain', NULL, 'No file upload.'),
+  ('Kawasaki', 'plain', NULL, 'No file upload.'),
+  ('Lightbourn', 'item_qty', NULL, 'Quick Order Import template.'),
+  ('Rotary', 'qty_item', NULL, 'CSV file: order quantity, then item number. On a Mac, save as Windows CSV.'),
+  ('The Toro Company', 'item_qty_comment', 500, 'Item number, quantity, bin or text. Up to 500 rows. After uploading, check Bulk Order under My Account and PLACE the order.'),
+  ('Chervon', 'plain', NULL, 'No file upload.'),
+  ('Marr Bros', 'item_qty', NULL, 'Order Pad upload file.'),
+  ('Smith''s South Central', 'plain', NULL, 'No file upload.')
+) AS v(name, format, max_lines, how_to)
+WHERE NOT EXISTS (SELECT 1 FROM seed_marks WHERE name = 'suppliers_1')
+ON CONFLICT (name) DO NOTHING;
+INSERT INTO seed_marks(name) VALUES ('suppliers_1') ON CONFLICT DO NOTHING;
+
+-- Purchase orders: parts we order from a supplier, then receive into stock
+CREATE SEQUENCE IF NOT EXISTS po_number START 5001;
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  id          serial PRIMARY KEY,
+  number      integer NOT NULL UNIQUE DEFAULT nextval('po_number'),
+  supplier_id integer NOT NULL REFERENCES suppliers(id),
+  status      text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','ordered','received','cancelled')),
+  note        text NOT NULL DEFAULT '',
+  created_by  integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  ordered_at  timestamptz,
+  received_at timestamptz
+);
+CREATE TABLE IF NOT EXISTS po_lines (
+  id           serial PRIMARY KEY,
+  po_id        integer NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  item_id      integer REFERENCES items(id) ON DELETE SET NULL,
+  part_no      text NOT NULL DEFAULT '',
+  description  text NOT NULL DEFAULT '',
+  qty          numeric(10,2) NOT NULL DEFAULT 1,
+  cost         numeric(10,2) NOT NULL DEFAULT 0,
+  received_qty numeric(10,2) NOT NULL DEFAULT 0,
+  comment      text NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS po_lines_po ON po_lines(po_id);
+CREATE INDEX IF NOT EXISTS po_lines_item ON po_lines(item_id);
