@@ -215,6 +215,8 @@ async function route(keep) {
     if (page === 'reports') return await pageReports();
     if (page === 'po') return id && id !== 'closed' ? await pagePo(Number(id)) : await pagePoList(id);
     if (page === 'suppliers') return await pageSuppliers();
+    if (page === 'rentals') return await pageRentals();
+    if (page === 'rental') return await pageRental(Number(id));
     if (page === 'repairs') return await pageBoard(id, sub);
     if (page === 'repair') return await pageRepair(Number(id));
     if (page === 'checkin') return await pageCheckin(id ? Number(id) : null);

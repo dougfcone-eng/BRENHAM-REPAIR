@@ -979,6 +979,7 @@ r.use(require('./used')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./history')({ Bad, wrap, log }));
 r.use(require('./timers')({ Bad, wrap, str, log }));
 r.use(require('./reports')({ Bad, wrap, dateOrNull }));
+r.use(require('./rentals')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./purchasing')({ Bad, wrap, str, log }));
 r.use(require('./sales')({ Bad, wrap, str, log, numOrNull, dateOrNull }));
 

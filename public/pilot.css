@@ -217,3 +217,16 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .rpt-checks .chk small{color:var(--mut);font-size:14px}
 .rpt-checks .chk.none{color:var(--mut)}
 .btnlink.pri{background:var(--y);border-color:var(--y);color:#fff}
+/* Demos & rentals */
+.rentgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.rentcard{display:flex;flex-direction:column;gap:4px;padding:14px 16px;border-radius:12px;border:1px solid var(--line);border-left:8px solid var(--c);background:var(--card);color:var(--ink);text-decoration:none;position:relative}
+.rentcard .pill{align-self:flex-start;margin-top:4px}
+.rentcard b{font-size:17px}
+.rtag{display:inline-block;font-weight:800;font-size:22px;color:var(--c,var(--ink))}
+.bar h2 .rtag{font-size:inherit;color:inherit}
+.rout{background:var(--ct);border-radius:6px;padding:4px 8px}
+.rwait{color:var(--cyt);background:var(--cy);border-radius:6px;padding:2px 8px;align-self:flex-start;font-weight:700}
+.rentret{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px}
+.rentret label{display:flex;align-items:center;gap:8px;padding:12px 16px;border-radius:10px;border:2px solid var(--c);background:var(--ct);font-weight:700;font-size:17px;cursor:pointer}
+.rentret input{width:22px;height:22px}
+.rentlog tr.open td{background:var(--cbt)}

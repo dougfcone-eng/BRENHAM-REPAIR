@@ -631,3 +631,48 @@ UPDATE suppliers SET header = 'Item Number,Quantity', how_to = 'Their Add To Car
 UPDATE suppliers SET format = 'qty_item', header = 'Quantity,Item #', how_to = 'Their Quick Order Import template: Quantity, Item #.'
   WHERE name = 'Lightbourn' AND NOT EXISTS (SELECT 1 FROM seed_marks WHERE name = 'suppliers_2');
 INSERT INTO seed_marks(name) VALUES ('suppliers_2') ON CONFLICT DO NOTHING;
+
+-- Demo and rental units: shop machines lent or rented to customers, with a log of every trip out
+CREATE TABLE IF NOT EXISTS rental_units (
+  id          serial PRIMARY KEY,
+  tag         text NOT NULL UNIQUE,
+  kind        text NOT NULL DEFAULT 'mower',
+  description text NOT NULL DEFAULT '',
+  model_no    text NOT NULL DEFAULT '',
+  serial      text NOT NULL DEFAULT '',
+  owner       text NOT NULL DEFAULT 'demo' CHECK (owner IN ('demo','rental')),
+  status      text NOT NULL DEFAULT 'available' CHECK (status IN ('available','out','shop','retired')),
+  hours       numeric(10,1),
+  swap_at     numeric(10,1),
+  notes       text NOT NULL DEFAULT '',
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS rental_trips (
+  id            serial PRIMARY KEY,
+  unit_id       integer NOT NULL REFERENCES rental_units(id) ON DELETE CASCADE,
+  customer_id   integer REFERENCES customers(id) ON DELETE SET NULL,
+  renter_name   text NOT NULL DEFAULT '',
+  out_on        date,
+  hours_out     numeric(10,1),
+  billing       text NOT NULL DEFAULT 'no_charge',
+  in_on         date,
+  hours_in      numeric(10,1),
+  return_status text,
+  invoice_no    text NOT NULL DEFAULT '',
+  notes         text NOT NULL DEFAULT '',
+  open          boolean NOT NULL DEFAULT false,
+  src           text NOT NULL DEFAULT '',
+  created_by    integer REFERENCES staff(id) ON DELETE SET NULL,
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS rental_trips_unit ON rental_trips(unit_id, id);
+CREATE INDEX IF NOT EXISTS rental_trips_cust ON rental_trips(customer_id);
+CREATE UNIQUE INDEX IF NOT EXISTS rental_trips_one_open ON rental_trips(unit_id) WHERE open;
+CREATE TABLE IF NOT EXISTS rental_waits (
+  id          serial PRIMARY KEY,
+  unit_id     integer REFERENCES rental_units(id) ON DELETE CASCADE,
+  customer_id integer REFERENCES customers(id) ON DELETE SET NULL,
+  renter_name text NOT NULL DEFAULT '',
+  note        text NOT NULL DEFAULT '',
+  created_at  timestamptz NOT NULL DEFAULT now()
+);

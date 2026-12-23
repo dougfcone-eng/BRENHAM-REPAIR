@@ -62,10 +62,33 @@ async function seedOrders() {
   }
 }
 
+// Sample demo and rental units, with made-up renters
+async function seedRentals() {
+  if (!db.SANDBOX) return;
+  if ((await db.one('SELECT count(*)::int AS n FROM rental_units')).n > 0) return;
+  const day = n => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+  const add = async (tag, desc, model, serial, owner, status, hours, swap) => (await db.one(
+    `INSERT INTO rental_units(tag, description, model_no, serial, owner, status, hours, swap_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [tag, desc, model, serial, owner, status, hours, swap])).id;
+  const trip = (u, who, out, ho, inn, hi, ret, notes, open) => db.q(
+    `INSERT INTO rental_trips(unit_id, renter_name, out_on, hours_out, in_on, hours_in, return_status, notes, open) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    [u, who, out, ho, inn, hi, ret, notes, !!open]);
+  const a = await add('#1', '52 in Tiger Cat II (practice)', 'PRAC-STC-52', 'PRAC-DEMO-01', 'demo', 'available', 21.3, null);
+  await trip(a, 'Pat Example', day(-40), 0.5, day(-39), 4.7, 'good', '');
+  await trip(a, 'Sample Farmer', day(-20), 4.7, day(-18), 21.3, 'service', 'Sharpened blades, topped off oil');
+  const b = await add('#2', '61 in Tiger Cat II (practice)', 'PRAC-STC-61', 'PRAC-DEMO-02', 'rental', 'out', 780.5, 800);
+  await trip(b, 'Morgan Demo', day(-30), 760.2, day(-28), 771.0, 'good', '');
+  await trip(b, 'Casey Testman', day(-3), 780.5, null, null, null, '', true);
+  const c = await add('#3', '60 in Lazer Z (practice)', 'PRAC-LZ-60', 'PRAC-DEMO-03', 'demo', 'shop', 45.0, null);
+  await trip(c, 'Jordan Practice', day(-9), 38.6, day(-2), 45.0, 'repair', 'Bent blade, deck belt off');
+  await db.q(`INSERT INTO rental_waits(unit_id, renter_name, note) VALUES ($1, 'Pat Example', 'Wants it Saturday')`, [b]);
+}
+
 async function seed() {
   if (!db.SANDBOX) throw new Error('Sample data only goes in the practice copy.');
   await seedItems();
   await seedOrders().catch(() => {});
+  await seedRentals().catch(e => console.error('practice rentals', e.message));
   const have = await db.one('SELECT count(*)::int AS n FROM staff');
   if (have.n > 0) return;
 
