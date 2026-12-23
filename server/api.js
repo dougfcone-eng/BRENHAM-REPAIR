@@ -80,7 +80,9 @@ r.put('/my-prefs', wrap(async (req, res) => {
   // Column widths in pixels, per sheet: { rent_mowers: { tag: 80, unit: 240 } }
   const widths = Object.fromEntries(Object.entries(b.sheet_widths && typeof b.sheet_widths === 'object' ? b.sheet_widths : {}).filter(([k]) => /^[a-z_]{1,40}$/.test(k)).slice(0, 40)
     .map(([k, m]) => [k, Object.fromEntries(Object.entries(m && typeof m === 'object' ? m : {}).filter(([c, w]) => /^[a-z_]{1,30}$/.test(c) && Number(w) >= 40 && Number(w) <= 900).slice(0, 60).map(([c, w]) => [c, Math.round(Number(w))]))]));
-  const v = { sheet_columns: cleanCols(b.sheet_columns), sheet_widths: widths };
+  // Each person's own row colors for the roles: { r1: '#EA9999' }
+  const rowColors = Object.fromEntries(Object.entries(b.row_colors && typeof b.row_colors === 'object' ? b.row_colors : {}).filter(([k, c]) => /^r\d{1,2}$/.test(k) && /^#[0-9A-Fa-f]{6}$/.test(String(c))).slice(0, 12));
+  const v = { sheet_columns: cleanCols(b.sheet_columns), sheet_widths: widths, row_colors: rowColors };
   await db.q('INSERT INTO staff_prefs(staff_id, value) VALUES ($1,$2) ON CONFLICT (staff_id) DO UPDATE SET value = EXCLUDED.value', [req.staff.id, JSON.stringify(v)]);
   res.json(v);
 }));

@@ -23,14 +23,15 @@ test('demo workbook: summary sheet, tag sheets and handhelds', () => {
     { sheet: 'DEMO 2-STROKE', data: [
       ['MODEL', 'Serial#', 'Status', "Renter's Name", 'Date Out', 'Date In', 'Billing Status', 'Repair Status (if needed)', 'WAIT LIST(1st available)'],
       ['FAKE-TRIM', 'FAKESN1', 'Out', 'Renter A', D('2026-08-07'), null, 'No Charge', null, null]] }
-  ]);
+  ], { 'Tag #1': { 4: 'FFF2CC' } });
   const [u1, u2, h] = r.units;
   assert.deepEqual(r.units.map(u => u.tag), ['#1', '#2', '2-STROKE 1']);
   assert.equal(u1.model_no, 'FAKE-52');
   assert.equal(u1.serial, 'FAKE001');
   assert.equal(u1.hours, 9.5);
   assert.equal(u1.trips.length, 2);
-  assert.deepEqual(u1.trips[1], { renter_name: 'Renter B', return_status: 'service', out_on: '2026-05-09', in_on: null, hours_out: 4.7, hours_in: 9.5, invoice_no: '153955', notes: 'Sharpened Blades', end_unit: '' });
+  assert.deepEqual(u1.trips[1], { role: 'r3', renter_name: 'Renter B', return_status: 'service', out_on: '2026-05-09', in_on: null, hours_out: 4.7, hours_in: 9.5, invoice_no: '153955', notes: 'Sharpened Blades', end_unit: '' });
+  assert.equal(u1.trips[0].role, '', 'rows with no color get no role');
   assert.equal(u2.owner, 'rental');
   assert.equal(u2.swap_at, 800);
   assert.equal(u2.status, 'out');

@@ -157,7 +157,7 @@ async function doLogin() {
 }
 
 async function afterLogin() {
-  app.cache.colsOpen = null;
+  app.cache.colsOpen = null; app.cache.rolesOpen = false; app.cache.rolesDraft = null;
   [app.settings, app.staff, app.prefs] = await Promise.all([GET('/settings'), isMgr() ? GET('/staff') : GET('/staff-list'), GET('/my-prefs').catch(() => ({}))]);
   startIdle();
   await loadMyTimer();

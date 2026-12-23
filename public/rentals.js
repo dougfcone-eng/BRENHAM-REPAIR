@@ -102,9 +102,53 @@ function tripCols(hand, withTag) {
     L('invoice', 'INVOICE NUMBER (IF NEEDED)', t => `<td${ed('trip', t.id, 'invoice_no', 'text', t.invoice_no)}>${esc(t.invoice_no || '')}</td>`),
     L('notes', 'Notes', t => `<td${ed('trip', t.id, 'notes', 'text', t.notes)}>${esc(t.notes || '')}</td>`),
     L('end_unit', 'Unit Model # & Serial # (listed at the end of term)', t => `<td${ed('trip', t.id, 'end_unit', 'text', t.end_unit)}>${esc(t.end_unit || '')}</td>`),
-    L('billing', 'Billing Status', t => `<td class="rst">${pickSel('', t.id, 'billing', BILLING, t.billing, BILL_C)}</td>`, { off: true })
+    L('billing', 'Billing Status', t => `<td class="rst">${pickSel('', t.id, 'billing', BILLING, t.billing, BILL_C)}</td>`, { off: true }),
+    L('role', 'Role', t => `<td class="rst">${roleSel(t)}</td>`)
   ];
 }
+
+// ---------- Roles: a trip row has no color until a role is picked. Each person can choose their own color for each role. ----------
+const rentRoles = () => (app.cache.rent && app.cache.rent.roles) || [];
+const roleColor = k => { const r = rentRoles().find(x => x.k === k); return r ? (((app.prefs || {}).row_colors || {})[k] || r.color) : ''; };
+const roleRow = t => (roleColor(t.role) ? ` style="--rowc:${roleColor(t.role)}" data-role="1"` : '');
+const roleSel = t => `<select class="rpick rolesel" data-id="${t.id}" data-f="role" aria-label="Role" ${roleColor(t.role) ? `style="background:${roleColor(t.role)}"` : ''}><option value="">No role</option>
+  ${rentRoles().map(r => `<option value="${r.k}" ${t.role === r.k ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}${t.role && !rentRoles().some(r => r.k === t.role) ? '<option selected value="">(removed role)</option>' : ''}</select>`;
+const rolesBtn = () => `<button class="sm rolesbtn noprint" data-act="rolesopen" aria-expanded="${app.cache.rolesOpen ? 'true' : 'false'}">⚙ Role colors</button>`;
+const roleKey = () => `<div class="rolekey">${rentRoles().map(r => `<span class="rolechip" style="background:${roleColor(r.k)}">${esc(r.name)}</span>`).join('')}${rolesBtn()}</div>`;
+function rolesPanel() {
+  if (!app.cache.rolesOpen) return '';
+  const list = app.cache.rolesDraft = app.cache.rolesDraft || rentRoles().map(r => ({ ...r }));
+  const mine = (app.prefs || {}).row_colors || {};
+  const mgr = isMgr();
+  return `<div class="panel colspanel rolespanel noprint"><h3 style="margin-top:0">Role colors</h3>
+    <p class="hint" style="margin-top:0">Pick a role on a trip and its row takes that role's color. Rows with no role stay white. Tap a color to change it: your colors are saved for you, on any device you sign in on. Nobody else's colors change.${mgr ? ' As a manager you can also rename, add or remove roles for everyone.' : ''}</p>
+    ${list.map((r, i) => `<div class="colrow"><span style="display:flex;gap:10px;align-items:center;flex:1">
+        <input type="color" class="rolecolor" data-k="${r.k}" value="${mine[r.k] || r.color}" aria-label="Color for ${esc(r.name)}">
+        ${mgr ? `<input class="rolename" data-i="${i}" value="${esc(r.name)}" maxlength="40" aria-label="Role name" style="max-width:260px">` : `<b>${esc(r.name)}</b>`}
+        ${mine[r.k] ? `<button class="sm" data-act="rolecolorreset" data-k="${r.k}">Use the shop's color</button>` : ''}</span>
+      ${mgr ? `<button class="sm" data-act="roledel" data-i="${i}" ${list.length > 1 ? '' : 'disabled'}>Remove</button>` : ''}</div>`).join('')}
+    <div class="acts" style="justify-content:flex-start"><button class="pri" data-act="rolesave">Save</button>${mgr ? `<button data-act="roleadd" ${list.length < 12 ? '' : 'disabled'}>+ Add a role</button>` : ''}<button data-act="rolesopen">Close</button></div></div>`;
+}
+Object.assign(ACT, {
+  rolesopen: () => { app.cache.rolesOpen = !app.cache.rolesOpen; app.cache.rolesDraft = null; refresh(); },
+  roleadd: () => { const l = app.cache.rolesDraft; keepRoleNames(); let n = 1; while (l.some(r => r.k === 'r' + n)) n++; l.push({ k: 'r' + n, name: 'Role ' + n, color: '#CFE2F3' }); refresh(); },
+  roledel: d => { keepRoleNames(); app.cache.rolesDraft.splice(Number(d.i), 1); refresh(); },
+  rolecolorreset: async d => { const rc = { ...((app.prefs || {}).row_colors || {}) }; delete rc[d.k]; await prefsSave({ row_colors: rc }); refresh(); },
+  rolesave: async () => {
+    keepRoleNames();
+    const rc = { ...((app.prefs || {}).row_colors || {}) };
+    for (const el of document.querySelectorAll('.rolecolor')) {
+      const r = app.cache.rolesDraft.find(x => x.k === el.dataset.k);
+      if (r && el.value.toUpperCase() !== String(r.color).toUpperCase()) rc[el.dataset.k] = el.value.toUpperCase(); else delete rc[el.dataset.k];
+    }
+    try {
+      if (isMgr()) app.cache.rent.roles = await PUT('/rental-roles', { roles: app.cache.rolesDraft });
+      await prefsSave({ row_colors: rc });
+      app.cache.rolesOpen = false; app.cache.rolesDraft = null; toast('Role colors saved'); refresh();
+    } catch (e) { oops(e); }
+  }
+});
+function keepRoleNames() { for (const el of document.querySelectorAll('.rolename')) { const r = app.cache.rolesDraft[Number(el.dataset.i)]; if (r) r.name = el.value; } }
 
 // ---------- All tags: every trip from every Tag sheet in one list ----------
 async function pageAllTags() {
@@ -123,9 +167,10 @@ async function pageAllTags() {
       <label style="max-width:260px">Show<select id="allf"><option value="">All tags</option><option value="out" ${f === 'out' ? 'selected' : ''}>Out right now</option>
         ${d.units.map(u => `<option value="${u.id}" ${f === String(u.id) ? 'selected' : ''}>${esc(u.kind === 'handheld' ? u.tag : 'Tag ' + u.tag)}</option>`).join('')}</select></label></div>
     ${rentTabs(d.units, 'all')}
+    ${roleKey()}${rolesPanel()}
     ${colsPanel(key, cols)}
     <div class="scroll"><table class="wtbl rsheet rentlog ${colsFixed(key)}" data-colkey="${key}" style="${colsWidth(key, shown, isMgr() ? 0 : 0)}--sheethead:${SHEET_GREEN}" data-head="1"><thead><tr>${gearTh(key)}${thCells(key, shown)}</tr></thead><tbody>
-      ${list.map((t, i) => `<tr class="${t.open ? 'open' : ''} ${i % 2 ? 'alt' : ''}"><td class="noprint" style="box-shadow:inset 5px 0 0 ${tagColor(t)}"></td>${shown.map(c => c.cell(t)).join('')}</tr>`).join('') || '<tr><td colspan="20" class="mut">No trips yet.</td></tr>'}
+      ${list.map((t, i) => `<tr class="${t.open ? 'open' : ''} ${i % 2 ? 'alt' : ''}"${roleRow(t)}><td class="noprint" style="box-shadow:inset 5px 0 0 ${tagColor(t)}"></td>${shown.map(c => c.cell(t)).join('')}</tr>`).join('') || '<tr><td colspan="20" class="mut">No trips yet.</td></tr>'}
     </tbody></table></div>
     <p class="hint">Tap a cell to type in it. Tap a tag to open that unit's sheet. ${isMgr() ? '' : 'Only a manager can change hours or dates on a finished trip.'}</p>`);
 }
@@ -168,7 +213,7 @@ const colsFixed = key => (Object.keys(colW(key)).length ? 'fixedcols' : '');
 const thCells = (key, shown) => shown.map(c => { const w = colW(key)[c.k];
   return `<th data-k="${c.k}" class="mv${c.n ? ' n' : ''}${c.wait ? ' waith' : ''}" ${w ? `style="width:${w}px"` : ''}><span class="thl">${esc(c.label)}</span><span class="colgrip" aria-hidden="true"></span></th>`; }).join('');
 async function prefsSave(patch) {
-  try { app.prefs = await PUT('/my-prefs', { sheet_columns: (app.prefs || {}).sheet_columns || {}, sheet_widths: (app.prefs || {}).sheet_widths || {}, ...patch }); } catch (e) { oops(e); }
+  try { app.prefs = await PUT('/my-prefs', { sheet_columns: (app.prefs || {}).sheet_columns || {}, sheet_widths: (app.prefs || {}).sheet_widths || {}, row_colors: (app.prefs || {}).row_colors || {}, ...patch }); } catch (e) { oops(e); }
 }
 let colDrag = null;
 document.addEventListener('pointerdown', e => {
@@ -353,9 +398,10 @@ async function pageRental(id) {
       <b>${esc(u.model_no || u.description)}</b>${u.serial ? `<span class="mono">S# ${esc(u.serial)}</span>` : ''}${u.description && u.model_no && u.description !== u.model_no ? `<span>${esc(u.description)}</span>` : ''}
       <span>${hr(u.hours)} hours</span><span>${u.owner === 'rental' ? 'BRC owned / Commercial rental' : 'Demo'}</span>${pill(RENT_ST[u.status])}
       ${swapNote(u) ? `<span>${swapNote(u)}</span>` : ''}${u.notes ? `<span class="mut">${esc(u.notes)}</span>` : ''}</div>
+    ${roleKey()}${rolesPanel()}
     ${colsPanel(lkey, lcols)}
     <div class="scroll"><table class="wtbl rsheet rentlog ${colsFixed(lkey)}" data-colkey="${lkey}" style="${colsWidth(lkey, lshown, isMgr() ? 80 : 0)}--sheethead:${hand ? SHEET_GREEN : tagColor(u)}" data-head="1"><thead><tr>${gearTh(lkey)}${thCells(lkey, lshown)}${isMgr() ? '<th class="noprint actth" style="width:80px"></th>' : ''}</tr></thead><tbody>
-      ${u.history.map((t, i) => `<tr class="${t.open ? 'open' : ''} ${i % 2 ? 'alt' : ''}"><td class="noprint"></td>${lshown.map(c => c.cell(t)).join('')}
+      ${u.history.map((t, i) => `<tr class="${t.open ? 'open' : ''} ${i % 2 ? 'alt' : ''}"${roleRow(t)}><td class="noprint"></td>${lshown.map(c => c.cell(t)).join('')}
         ${isMgr() ? `<td class="noprint"><button class="sm" data-act="renttripfix" data-id="${t.id}">Fix</button></td>` : ''}</tr>
         <tr id="rtf${t.id}" hidden><td colspan="20"></td></tr>`).join('') || '<tr><td colspan="20" class="mut">No trips yet.</td></tr>'}
       </tbody></table></div>

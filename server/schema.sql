@@ -692,3 +692,6 @@ ALTER TABLE rental_units DROP CONSTRAINT IF EXISTS rental_units_status_check;
 ALTER TABLE rental_units ADD CONSTRAINT rental_units_status_check CHECK (status IN ('available','reserved','out','shop','retired'));
 UPDATE rental_trips SET billing = 'unpaid' WHERE billing = 'charge';
 UPDATE rental_trips SET billing = 'paid' WHERE billing = 'invoiced';
+
+-- Roles on demo/rental trips: rows have no color until a role is picked
+ALTER TABLE rental_trips ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT '';

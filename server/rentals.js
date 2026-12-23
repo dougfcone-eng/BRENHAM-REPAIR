@@ -8,6 +8,12 @@ const auth = require('./auth');
 const RETURN = { good: 'Good', service: 'Service Needed', repair: 'Repair Needed', other: 'Other' };
 const BILLING = { paid: 'Paid', unpaid: 'Un-paid', no_charge: 'No Charge' };
 const REPAIR = { awaiting: 'Awaiting Start', progress: 'In-Progress', complete: 'Complete' };
+// Roles for trip rows. The four colors staff used by hand in the demo workbook come in as Role 1 to Role 4.
+const DEFAULT_ROLES = [
+  { k: 'r1', name: 'Role 1', color: '#EA9999' }, { k: 'r2', name: 'Role 2', color: '#F4CCCC' },
+  { k: 'r3', name: 'Role 3', color: '#FFF2CC' }, { k: 'r4', name: 'Role 4', color: '#D9EAD3' }];
+const FILL_ROLE = { EA9999: 'r1', F4CCCC: 'r2', FFF2CC: 'r3', D9EAD3: 'r4' };
+const HEX = /^#[0-9A-Fa-f]{6}$/;
 const STATUS = { available: 'Available', reserved: 'Reserved', out: 'Out', shop: 'REPAIR' };
 
 // ---------- Reading the workbook (no database here, so it can be tested on its own) ----------
@@ -51,7 +57,7 @@ function repairOf(v) {
 }
 const col = (hdr, ...names) => hdr.findIndex(h => names.some(n => low(h).startsWith(n)));
 
-function parseDemoWorkbook(sheets) {
+function parseDemoWorkbook(sheets, fills = {}) {
   const units = new Map();
   const problems = [];
   const unit = tag => {
@@ -79,8 +85,9 @@ function parseDemoWorkbook(sheets) {
       const hdr = rows[h];
       const c = { name: col(hdr, 'name'), ret: col(hdr, 'return status'), out: col(hdr, 'date out'), in: col(hdr, 'date in'), hout: col(hdr, 'hours out'), hin: col(hdr, 'hours in'), inv: col(hdr, 'inoice', 'invoice'), notes: col(hdr, 'notes'), swapped: col(hdr, 'unit model') };
       const g = (r, k) => (c[k] >= 0 ? r[c[k]] : null);
-      for (const r of rows.slice(h + 1)) {
-        const t = { renter_name: clean(g(r, 'name')), return_status: returnOf(g(r, 'ret')), out_on: dateOf(g(r, 'out')), in_on: dateOf(g(r, 'in')),
+      const sheetFills = fills[sheet] || {};
+      for (const [i, r] of rows.slice(h + 1).entries()) {
+        const t = { role: FILL_ROLE[sheetFills[h + 2 + i]] || '', renter_name: clean(g(r, 'name')), return_status: returnOf(g(r, 'ret')), out_on: dateOf(g(r, 'out')), in_on: dateOf(g(r, 'in')),
           hours_out: hoursOf(g(r, 'hout')), hours_in: hoursOf(g(r, 'hin')), invoice_no: clean(g(r, 'inv')).replace(/\.0$/, ''),
           notes: clean(g(r, 'notes')), end_unit: clean(g(r, 'swapped')) };
         if (!t.renter_name && !t.out_on && !t.in_on && t.hours_out == null && t.hours_in == null && !t.notes && !t.end_unit) continue;
@@ -158,7 +165,8 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     res.json({
       units: await db.all(`${UNIT_LIST} WHERE u.status <> 'retired' OR $1 ORDER BY u.status = 'retired', u.kind = 'handheld', length(u.tag), u.tag`, [req.query.all === '1']),
       waits: await db.all('SELECT w.*, c.name AS customer_name, u.tag FROM rental_waits w LEFT JOIN customers c ON c.id = w.customer_id LEFT JOIN rental_units u ON u.id = w.unit_id ORDER BY w.id'),
-      labels: { RETURN, BILLING, REPAIR, STATUS }
+      labels: { RETURN, BILLING, REPAIR, STATUS },
+      roles: await rolesOf()
     });
   }));
   // Every trip from every Tag sheet, in one list
@@ -332,11 +340,44 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     res.json({ ok: true });
   }));
 
+  // The shop's role list (names and starting colors). Managers rename, add or remove roles; each person can pick their own colors.
+  async function rolesOf() {
+    const r = await db.one("SELECT value FROM settings WHERE key = 'rent_roles'");
+    const v = r && Array.isArray(r.value) ? r.value : null;
+    return v && v.length ? v : DEFAULT_ROLES;
+  }
+  r.put('/rental-roles', manager, wrap(async (req, res) => {
+    const list = Array.isArray((req.body || {}).roles) ? req.body.roles : [];
+    if (!list.length || list.length > 12) throw new Bad('Keep 1 to 12 roles.');
+    const seen = new Set();
+    const roles = list.map((x, i) => {
+      const k = /^r\d{1,2}$/.test(String(x.k)) ? String(x.k) : null;
+      const name = str(x.name, 40);
+      if (!k || seen.has(k)) throw new Bad('Something is wrong with the role list. Tap Refresh and try again.');
+      if (!name) throw new Bad(`Type a name for role ${i + 1}.`);
+      if (!HEX.test(String(x.color))) throw new Bad(`Pick a color for ${name}.`);
+      seen.add(k);
+      return { k, name, color: String(x.color).toUpperCase() };
+    });
+    const before = await rolesOf();
+    await db.q("INSERT INTO settings(key, value) VALUES ('rent_roles', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", [JSON.stringify(roles)]);
+    await log(req.staff.id, 'rental_roles', `Roles: ${before.map(x => x.name).join(', ')} → ${roles.map(x => x.name).join(', ')}`);
+    res.json(roles);
+  }));
+
   // Pulldowns anyone at the counter can change on a trip: Billing Status and Return Status (hours and dates stay manager-only)
   r.post('/rental-trips/:id/pick', counter, wrap(async (req, res) => {
     const b = req.body || {};
     const t = await db.one('SELECT t.*, u.tag FROM rental_trips t JOIN rental_units u ON u.id = t.unit_id WHERE t.id=$1', [Number(req.params.id)]);
     if (!t) throw new Bad('Trip not found.', 404);
+    if (b.role !== undefined) {
+      const roles = await rolesOf();
+      const role = roles.find(x => x.k === b.role);
+      if (b.role !== '' && !role) throw new Bad('Pick a role from the list.');
+      await db.q('UPDATE rental_trips SET role=$2 WHERE id=$1', [t.id, b.role]);
+      const old = roles.find(x => x.k === t.role);
+      await log(req.staff.id, 'rental_role', `${t.tag} ${t.renter_name}: ${old ? old.name : 'no role'} → ${role ? role.name : 'no role'}`);
+    }
     if (b.billing !== undefined) {
       if (!BILLING[b.billing]) throw new Bad('Pick Paid, Un-paid or No Charge.');
       await db.q('UPDATE rental_trips SET billing=$2 WHERE id=$1', [t.id, b.billing]);
@@ -389,7 +430,9 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     let sheets;
     try { sheets = await require('./xlsx').xlsxSheets(Buffer.from(String(b.xlsx), 'base64')); }
     catch { throw new Bad('Could not read that Excel file.'); }
-    const { units, problems } = parseDemoWorkbook(sheets);
+    let fills = {};
+    try { fills = require('./xlsx').xlsxRowFills(Buffer.from(String(b.xlsx), 'base64')); } catch { /* colors are optional */ }
+    const { units, problems } = parseDemoWorkbook(sheets, fills);
     if (!units.length) throw new Bad('No demo units found. The file needs a summary sheet with #1, #2… and Status, or sheets named "Tag #1", "Tag #2"…');
     const preview = !b.go;
     const result = { units: units.length, trips: units.reduce((n, u) => n + u.trips.length, 0), added: 0, updated: 0, trips_added: 0, kept: [], matched: 0, problems,
@@ -414,9 +457,9 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
         for (const t of u.trips) {
           const cid = t.renter_name ? names.get(t.renter_name.toLowerCase()) || null : null;
           if (cid) result.matched++;
-          await c.query(`INSERT INTO rental_trips(unit_id, customer_id, renter_name, out_on, hours_out, billing, in_on, hours_in, return_status, invoice_no, notes, open, src, created_by, end_unit)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'import',$13,$14)`,
-            [row.id, cid, t.renter_name || '', t.out_on, t.hours_out, t.billing || 'no_charge', t.in_on || null, t.hours_in ?? null, t.return_status || null, t.invoice_no || '', t.notes || '', !!t.open, req.staff.id, t.end_unit || '']);
+          await c.query(`INSERT INTO rental_trips(unit_id, customer_id, renter_name, out_on, hours_out, billing, in_on, hours_in, return_status, invoice_no, notes, open, src, created_by, end_unit, role)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'import',$13,$14,$15)`,
+            [row.id, cid, t.renter_name || '', t.out_on, t.hours_out, t.billing || 'no_charge', t.in_on || null, t.hours_in ?? null, t.return_status || null, t.invoice_no || '', t.notes || '', !!t.open, req.staff.id, t.end_unit || '', t.role || '']);
           result.trips_added++;
         }
         await c.query('UPDATE rental_units SET status=$2, hours=COALESCE($3, hours) WHERE id=$1', [row.id, u.trips.some(t => t.open) ? 'out' : u.status === 'out' ? 'available' : u.status, u.hours]);
