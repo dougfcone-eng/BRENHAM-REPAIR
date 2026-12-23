@@ -37,6 +37,10 @@ module.exports = function usedRoutes({ Bad, wrap, str, log, dateOrNull }) {
     const id = Number(req.params.id);
     const u = withTotals(await db.one(`SELECT ${UNIT_COLS} ${UNIT_FROM} WHERE u.id=$1`, [id]));
     if (!u) throw new Bad('Used unit not found.', 404);
+    // Who owned it: where it came from, and who bought it
+    u.sold_to = u.sale_id ? await db.one(`SELECT c.id, c.name, s.number, s.paid_at, s.status FROM sales s LEFT JOIN customers c ON c.id = s.customer_id WHERE s.id=$1`, [u.sale_id]) : null;
+    u.owners = u.serial ? await db.all(`SELECT un.id, un.customer_id, c.name, un.purchased_on, un.source FROM units un JOIN customers c ON c.id = un.customer_id
+      WHERE regexp_replace(lower(un.serial), '[\s-]', '', 'g') = regexp_replace(lower($1), '[\s-]', '', 'g') ORDER BY un.id`, [u.serial]) : [];
     u.costs = await db.all('SELECT x.*, s.name AS staff_name FROM used_costs x LEFT JOIN staff s ON s.id = x.staff_id WHERE x.used_id=$1 ORDER BY x.id', [id]);
     // Resale lookup: what this model sold for before (used), and what it sells for new
     const key = modelKey(u.model);
@@ -61,7 +65,10 @@ module.exports = function usedRoutes({ Bad, wrap, str, log, dateOrNull }) {
       acquired_cost: b.acquired_cost !== undefined ? cents(b.acquired_cost) : cur.acquired_cost ?? 0,
       asking_price: b.asking_price !== undefined ? num(b.asking_price) : cur.asking_price ?? null,
       status: b.status !== undefined ? b.status : cur.status || 'prep',
-      notes: g('notes', 2000)
+      notes: g('notes', 2000),
+      battery: ['', 'yes', 'no', 'na'].includes(b.battery) ? b.battery : cur.battery || '',
+      charger: ['', 'yes', 'no', 'na'].includes(b.charger) ? b.charger : cur.charger || '',
+      battery_serials: g('battery_serials', 300)
     };
     if (!f.model) throw new Bad('Type the model, like Toro TimeCutter 50.');
     if (!HOW.includes(f.acquired_how)) throw new Bad('Pick how you got it.');
@@ -69,7 +76,7 @@ module.exports = function usedRoutes({ Bad, wrap, str, log, dateOrNull }) {
     if (f.acquired_cost < 0 || (f.asking_price ?? 0) < 0) throw new Bad('Amounts cannot be below zero.');
     return f;
   };
-  const COLS = ['brand', 'model', 'serial', 'year', 'hours', 'deck', 'acquired_how', 'customer_id', 'acquired_on', 'acquired_cost', 'asking_price', 'status', 'notes'];
+  const COLS = ['brand', 'model', 'serial', 'year', 'hours', 'deck', 'acquired_how', 'customer_id', 'acquired_on', 'acquired_cost', 'asking_price', 'status', 'notes', 'battery', 'charger', 'battery_serials'];
 
   r.post('/used', counter, wrap(async (req, res) => {
     const f = fields(req.body || {});

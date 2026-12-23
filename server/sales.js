@@ -37,6 +37,18 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
 
   // ---------- Inventory ----------
 
+  // Part labels (2.25 x 1.25 in) for one or more items: /labels.pdf?items=12x3,15x1 (item id x how many)
+  r.get('/labels.pdf', wrap(async (req, res) => {
+    const want = String(req.query.items || '').split(',').map(x => x.split('x').map(Number)).filter(([id, n]) => id > 0 && n > 0).slice(0, 200);
+    if (!want.length) throw new Bad('Pick the items to print labels for.');
+    const rows = await db.all('SELECT id, part_no, barcode, brand, description FROM items WHERE id = ANY($1::int[])', [want.map(w => w[0])]);
+    const list = want.map(([id, n]) => ({ ...rows.find(r => r.id === id), qty: Math.min(n, 500) })).filter(x => x.id);
+    const buf = await require('./labels').labels(list);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="part-labels.pdf"');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.end(buf);
+  }));
   r.get('/items', wrap(async (req, res) => {
     const qs = str(req.query.q, 100);
     const low = req.query.low === '1';
@@ -121,7 +133,8 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     const q = (t, p) => (c === db ? db.all(t, p) : c.query(t, p).then(x => x.rows));
     const [s] = await q(`SELECT ${SALE_COLS} ${SALE_FROM} WHERE s.id=$1`, [id]);
     if (!s) throw new Bad('Sale not found.', 404);
-    s.lines = await q('SELECT * FROM sale_lines WHERE sale_id=$1 ORDER BY id', [id]);
+    s.lines = await q(`SELECT l.*, cp.price::float AS saved_price FROM sale_lines l LEFT JOIN customer_prices cp ON cp.item_id = l.item_id
+      AND cp.customer_id = (SELECT customer_id FROM sales WHERE id = l.sale_id) WHERE l.sale_id=$1 ORDER BY l.id`, [id]);
     s.payments = await q(`SELECT p.*, st.name AS staff_name FROM payments p LEFT JOIN staff st ON st.id = p.created_by
       WHERE p.sale_id=$1 ORDER BY p.id`, [id]);
     s.balance = cents(s.total - s.paid);
@@ -290,6 +303,32 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     res.json(out);
   }));
 
+  // Save the price on a line as this customer's price for that item (or clear it)
+  r.post('/sale-lines/:id/save-price', counter, wrap(async (req, res) => {
+    const l = await db.one('SELECT l.*, s.customer_id, c.name AS customer_name FROM sale_lines l JOIN sales s ON s.id = l.sale_id LEFT JOIN customers c ON c.id = s.customer_id WHERE l.id=$1', [Number(req.params.id)]);
+    if (!l) throw new Bad('Line not found.', 404);
+    if (!l.customer_id) throw new Bad('Pick the customer first.');
+    if (!l.item_id) throw new Bad('Only items from inventory can have a saved price.');
+    if ((req.body || {}).clear) {
+      await db.q('DELETE FROM customer_prices WHERE customer_id=$1 AND item_id=$2', [l.customer_id, l.item_id]);
+      await log(req.staff.id, 'customer_price', `${l.customer_name}: ${l.description} back to list price`);
+    } else {
+      await db.q(`INSERT INTO customer_prices(customer_id, item_id, price, saved_by) VALUES ($1,$2,$3,$4)
+        ON CONFLICT (customer_id, item_id) DO UPDATE SET price = EXCLUDED.price, saved_by = EXCLUDED.saved_by, saved_at = now()`, [l.customer_id, l.item_id, l.price, req.staff.id]);
+      await log(req.staff.id, 'customer_price', `${l.customer_name}: ${l.description} at ${l.price} (list ${l.list_price})`);
+    }
+    res.json(await loadSale(l.sale_id));
+  }));
+  r.get('/customers/:id/prices', counter, wrap(async (req, res) => {
+    res.json(await db.all(`SELECT p.*, i.part_no, i.description, i.brand, i.list_price, s.name AS saved_by_name FROM customer_prices p JOIN items i ON i.id = p.item_id
+      LEFT JOIN staff s ON s.id = p.saved_by WHERE p.customer_id=$1 ORDER BY i.description`, [Number(req.params.id)]));
+  }));
+  r.delete('/customers/:id/prices/:item', counter, wrap(async (req, res) => {
+    await db.q('DELETE FROM customer_prices WHERE customer_id=$1 AND item_id=$2', [Number(req.params.id), Number(req.params.item)]);
+    await log(req.staff.id, 'customer_price', `customer ${req.params.id} item ${req.params.item} back to list price`);
+    res.json({ ok: true });
+  }));
+
   // Notes on a sale, estimate or sales order: can be added or changed any time until it's voided
   r.put('/sales/:id/notes', counter, wrap(async (req, res) => {
     const id = Number(req.params.id);
@@ -341,7 +380,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     const id = Number(req.params.id);
     const b = req.body || {};
     await db.tx(async c => {
-      await openSale(c, id);
+      const sale = await openSale(c, id);
       let f;
       if (b.item_id) {
         const it = (await c.query('SELECT * FROM items WHERE id=$1 AND active', [Number(b.item_id)])).rows[0];
@@ -356,6 +395,11 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
         const replaces = it.old_part_nos ? ` (replaces old # ${it.old_part_nos.split('\n').join(', ')})` : '';
         f = { item_id: it.id, kind: it.category, part_no: it.part_no, description: ([it.brand, it.description].filter(Boolean).join(' ') + replaces).slice(0, 300),
           qty: 1, list_price: it.list_price, price: it.list_price, taxable: it.taxable, serial: str(b.serial, 80) };
+        // This customer's saved price for the item, if there is one
+        if (sale.customer_id) {
+          const cp = (await c.query('SELECT price FROM customer_prices WHERE customer_id=$1 AND item_id=$2', [sale.customer_id, it.id])).rows[0];
+          if (cp) f.price = Number(cp.price);
+        }
       } else {
         f = { item_id: null, kind: LINE_KINDS.includes(b.kind) ? b.kind : 'part', part_no: str(b.part_no, 60), description: str(b.description, 200),
           qty: Number(b.qty) || 1, list_price: cents(b.price), price: cents(b.price), taxable: b.taxable !== false, serial: str(b.serial, 80) };

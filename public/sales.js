@@ -107,7 +107,10 @@ function renderSale(s, payWith) {
         ${l.kind === 'equipment' ? (open ? `<label style="margin-top:4px">Serial number<input data-act-change="lineserial" data-id="${l.id}" value="${esc(l.serial)}" autocapitalize="characters" placeholder="Type the serial"></label>` : l.serial ? `<br><small>Serial ${esc(l.serial)}</small>` : '') : ''}</td>
       <td class="n">${open ? `<input class="qty" inputmode="decimal" value="${l.qty}" data-act-change="lineqty" data-id="${l.id}" aria-label="Quantity">` : l.qty}</td>
       <td class="n">${open ? `<input class="price" inputmode="decimal" value="${l.price.toFixed(2)}" data-act-change="lineprice" data-id="${l.id}" aria-label="Price each">` : money(l.price)}
-        ${off ? `<br><small class="mut">list ${money(l.list_price)}</small>` : ''}</td>
+        ${off ? `<br><small class="mut">list ${money(l.list_price)}</small>` : ''}
+        ${l.item_id && s.customer_id ? (l.saved_price != null && Math.abs(l.saved_price - l.price) < 0.005
+          ? `<br><small class="savedprice">★ ${esc(s.customer_name.split(' ')[0])}'s saved price</small>${open ? ` <button class="sm linkbtn" data-act="priceclear" data-id="${l.id}">Remove</button>` : ''}`
+          : open ? `<br><button class="sm" data-act="pricesave" data-id="${l.id}" title="Use this price for ${esc(s.customer_name)} every time">★ Save price for ${esc(s.customer_name.split(' ')[0])}</button>` : '') : ''}</td>
       <td class="n"><b>${money(l.qty * l.price)}</b></td>
       ${open ? `<td><button class="sm" data-act="saleline-del" data-id="${l.id}" aria-label="Remove">✕</button></td>` : ''}</tr>`;
   }).join('');
@@ -478,13 +481,32 @@ async function pageInventory(filter) {
       <div class="subnav" style="margin:0"><a href="#/inventory" ${filter !== 'low' ? 'aria-current="page"' : ''}>Recent</a><a href="#/inventory/low" ${filter === 'low' ? 'aria-current="page"' : ''}>Low stock</a><a href="#/inventory/models">Parts by model</a><a href="#/inventory/reorder">Reorder list</a><a href="#/po">Purchase orders</a></div>
       ${isMgr() ? '<button class="pri" data-act="itemedit" data-id="">+ Add an item</button>' : ''}</div>
     <div id="itemform"></div>
+    <div id="labelq">${labelQueue()}</div>
     <div id="invlist" class="list">${invRows(list)}</div>
     <p class="hint">${isMgr() ? 'Tap an item to change its price or count. ' : ''}Bringing in the Flyntlok parts list and supplier price files comes next.</p>`);
 }
+// Part labels (2.25 x 1.25 in): tap 🏷 Label on items, set how many, then print them all at once
+function labelQueue() {
+  const q = app.cache.labelQ || [];
+  if (!q.length) return '<p class="hint" style="margin:0 0 8px">To print part labels (2¼ × 1¼ in, with barcode, brand, part number and description), tap <b>🏷 Label</b> on each item.</p>';
+  const n = q.reduce((t, x) => t + x.qty, 0);
+  return `<div class="panel labelpanel" style="margin-bottom:12px"><h3 style="margin-top:0">🏷 Labels to print</h3>
+    ${q.map((x, i) => `<div class="colrow"><span style="flex:1">${esc(x.name)}</span><label style="max-width:120px">How many<input type="number" min="1" max="500" value="${x.qty}" class="labelqty" data-i="${i}"></label><button class="sm" data-act="labeldel" data-i="${i}">Remove</button></div>`).join('')}
+    <div class="acts" style="justify-content:flex-start"><button class="pri" data-act="labelprint">Print ${n} label${n === 1 ? '' : 's'}</button><button data-act="labelclear">Clear the list</button></div>
+    <p class="hint" style="margin-bottom:0">Print on the label printer with the paper size set to 2.25 × 1.25 in, scale 100% (actual size).</p></div>`;
+}
+document.addEventListener('change', e => { if (e.target.classList.contains('labelqty')) { const x = app.cache.labelQ[Number(e.target.dataset.i)]; if (x) x.qty = Math.max(1, Math.min(500, Number(e.target.value) || 1)); $('#labelq').innerHTML = labelQueue(); } });
+Object.assign(ACT, {
+  labeladd: d => { const q = app.cache.labelQ = app.cache.labelQ || []; const x = q.find(y => y.id === Number(d.id)); if (x) x.qty++; else q.push({ id: Number(d.id), name: d.n, qty: Number(d.qty) || 1 }); $('#labelq').innerHTML = labelQueue(); toast('Added to the labels to print'); },
+  labeldel: d => { app.cache.labelQ.splice(Number(d.i), 1); $('#labelq').innerHTML = labelQueue(); },
+  labelclear: () => { app.cache.labelQ = []; $('#labelq').innerHTML = labelQueue(); },
+  labelprint: () => { const q = app.cache.labelQ || []; if (q.length) printPdf('/api/labels.pdf?items=' + q.map(x => `${x.id}x${x.qty}`).join(',')); }
+});
 const invRows = list => list.map(i => {
   const low = i.reorder_at > 0 && i.on_hand <= i.reorder_at;
   return `<a href="#" data-act="${isMgr() ? 'itemedit' : 'noop'}" data-id="${i.id}" class="${low ? 'c-r' : i.category === 'equipment' ? 'c-g' : 'c-b'}"><b>${i.part_no ? `<span class="mono">${esc(i.part_no)}</span> · ` : ''}${esc([i.brand, i.description].filter(Boolean).join(' '))}</b>
-    <span>${money(i.list_price)} · ${i.on_hand} on hand${low ? ' · <b>reorder</b>' : ''}${i.taxable ? '' : ' · no tax'}</span>${supersedeHtml(i, app.cache.invQ || '')}</a>`;
+    <span>${money(i.list_price)} · ${i.on_hand} on hand${low ? ' · <b>reorder</b>' : ''}${i.taxable ? '' : ' · no tax'}</span>${supersedeHtml(i, app.cache.invQ || '')}
+    <button class="sm labeladd" data-act="labeladd" data-id="${i.id}" data-n="${esc([i.part_no, i.brand, i.description].filter(Boolean).join(' · '))}" data-qty="${Math.max(1, Math.round(Number(i.on_hand)) || 1)}">🏷 Label</button></a>`;
 }).join('') || '<p class="empty">No items found.</p>';
 
 function itemForm(i) {
@@ -511,13 +533,18 @@ async function customerSalesPanel(c) {
   const box = $('#custsales');
   if (!box) return;
   try {
-    const [sales, owed] = await Promise.all([GET('/sales?which=customer&customer_id=' + c.id), GET('/receivables?customer_id=' + c.id)]);
+    const [sales, owed, prices] = await Promise.all([GET('/sales?which=customer&customer_id=' + c.id), GET('/receivables?customer_id=' + c.id), GET(`/customers/${c.id}/prices`)]);
     if (!document.contains(box)) return;
     const acct = owed.filter(p => p.method === 'account');
     box.innerHTML = `${acct.length ? `<div class="warn c-o"><b>Owes ${money(acct.reduce((t, p) => t + p.amount, 0))} on account</b> (${acct.length} charge${acct.length === 1 ? '' : 's'}). <a href="#/owed">See charges</a></div>` : ''}
       <div class="panel" style="margin-top:16px"><h3>Purchases, estimates and sales orders</h3>${sales.length ? `<div class="list">${sales.map(saleRow).join('')}</div>` : '<p class="empty">No sales yet.</p>'}
       <div class="acts" style="justify-content:flex-start"><a class="btnlink" href="#/bought/${c.id}">Sales report: what they bought</a><button data-act="newsale" data-cust="${c.id}">+ New sale for ${esc(c.name)}</button>
-        <button class="c-y" data-act="newsale" data-kind="estimate" data-cust="${c.id}">+ Estimate</button><button class="c-b" data-act="newsale" data-kind="order" data-cust="${c.id}">+ Sales order</button></div></div>`;
+        <button class="c-y" data-act="newsale" data-kind="estimate" data-cust="${c.id}">+ Estimate</button><button class="c-b" data-act="newsale" data-kind="order" data-cust="${c.id}">+ Sales order</button></div></div>
+      <div class="panel" style="margin-top:16px"><h3>★ Saved prices for ${esc(c.name)}</h3>
+        ${prices.length ? `<div class="scroll"><table class="wtbl"><thead><tr><th>Item</th><th class="n">List</th><th class="n">Their price</th><th>Saved</th><th></th></tr></thead><tbody>
+          ${prices.map(p => `<tr><td>${p.part_no ? `<span class="mono">${esc(p.part_no)}</span> ` : ''}${esc([p.brand, p.description].filter(Boolean).join(' '))}</td><td class="n">${money(p.list_price)}</td><td class="n"><b>${money(p.price)}</b></td>
+            <td><small>${esc(p.saved_by_name || '')} · ${fmtDate(p.saved_at)}</small></td><td><button class="sm" data-act="custpricedel" data-item="${p.item_id}">Remove</button></td></tr>`).join('')}</tbody></table></div>`
+          : '<p class="empty">None yet. On a sale, tap ★ Save price under a line to keep that price for this customer.</p>'}</div>`;
   } catch (e) { oops(e); }
 }
 
@@ -539,6 +566,9 @@ Object.assign(ACT, {
     try { const n = await POST(`/sales/${s.id}/convert`); toast(`Invoice S-${n.number} ready to pay`); location.hash = '#/sale/' + n.id; } catch (e) { oops(e); }
   },
   quoterenew: () => saveSale(() => POST(`/sales/${app.cache.sale.id}/renew`)),
+  pricesave: async d => { const s = await saveSale(() => POST(`/sale-lines/${d.id}/save-price`, {})); if (s) toast(`Saved: ${s.customer_name} gets this price every time`); },
+  priceclear: async d => { const s = await saveSale(() => POST(`/sale-lines/${d.id}/save-price`, { clear: true })); if (s) toast('Saved price removed: list price next time'); },
+  custpricedel: async d => { try { await api('DELETE', `/customers/${app.cache.cust.id}/prices/${d.item}`); toast('Back to list price'); refresh(); } catch (e) { oops(e); } },
   combineall: (d, el) => { document.querySelectorAll('.combinewo').forEach(x => { x.checked = el.checked; }); },
   combinego: async () => {
     const ids = [...document.querySelectorAll('.combinewo:checked')].map(x => Number(x.value));
@@ -871,6 +901,7 @@ async function pageUsedList(which) {
       <span>In it <b>${money(u.in_it)}</b> · ${u.status === 'sold' ? `sold ${money(u.sold_price)}` : u.asking_price != null ? `asking ${money(u.asking_price)}` : 'no asking price'} · ${u.status === 'sold' ? 'made' : 'would make'} ${marginHtml(u.margin)}</span>${pill(USED_ST[u.status])}</a>`).join('') || '<p class="empty">None yet.</p>'}</div>`);
 }
 
+const YNNA = { '': 'Not checked', yes: 'Yes', no: 'No', na: 'Not battery powered' };
 function usedForm(u) {
   const v = u || { acquired_how: 'trade-in', status: 'prep', acquired_cost: '', acquired_on: today() };
   const o = (obj, cur) => Object.entries(obj).map(([k, t]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${Array.isArray(t) ? t[0] : t}</option>`).join('');
@@ -881,6 +912,8 @@ function usedForm(u) {
       <label>What we paid or gave in trade ($)<input name="acquired_cost" inputmode="decimal" value="${v.acquired_cost ?? ''}" required></label></div>
     <div class="row"><label>Asking price ($)<input name="asking_price" inputmode="decimal" value="${v.asking_price ?? ''}" placeholder="Set it once it's ready"></label>
       ${u && u.status !== 'sold' ? `<label>Where it is<select name="status">${o({ prep: USED_ST.prep, for_sale: USED_ST.for_sale, scrapped: USED_ST.scrapped }, v.status)}</select></label>` : ''}</div>
+    <div class="row"><label>Battery included?<select name="battery">${o(YNNA, v.battery || '')}</select></label><label>Charger included?<select name="charger">${o(YNNA, v.charger || '')}</select></label>
+      <label>Battery serial numbers<input name="battery_serials" value="${esc(v.battery_serials || '')}" autocapitalize="characters" placeholder="If it has batteries"></label></div>
     <label>Notes (condition, what it needs)<textarea name="notes" rows="2">${esc(v.notes || '')}</textarea></label>
     <datalist id="brands5">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
     <div class="acts" style="justify-content:flex-start"><button class="pri">${u ? 'Save' : 'Add used machine'}</button></div></form>`;
@@ -919,6 +952,11 @@ async function pageUsed(id) {
             <div class="row"><label>What was done or put on<input name="description" placeholder="e.g. New blades, rear tires, seat"></label><label>Qty or hours<input name="qty" inputmode="decimal" value="1"></label><label>Our cost each ($)<input name="cost" inputmode="decimal" placeholder="Blank = inventory cost or labor rate"></label></div>
             <button>Add</button></form>` : ''}
         </div>
+        <div class="panel" style="margin-top:16px"><h3>Ownership</h3>
+          <dl class="sum"><dt>Came from</dt><dd>${u.customer_id ? `<a href="#/customer/${u.customer_id}">${esc(u.customer_name)}</a>` : 'Not filled in'} · ${USED_HOW[u.acquired_how]}${u.acquired_on ? ' · ' + fmtDate(u.acquired_on) : ''} · we paid <b>${money(u.acquired_cost)}</b></dd>
+            <dt>Sold to</dt><dd>${u.sold_to && u.sold_to.status === 'paid' ? `${u.sold_to.id ? `<a href="#/customer/${u.sold_to.id}">${esc(u.sold_to.name)}</a>` : 'Walk-in'} · <a href="#/sale/${u.sale_id}">S-${u.sold_to.number}</a> · ${fmtDate(u.sold_on || u.sold_to.paid_at)} · for <b>${money(u.sold_price)}</b>` : 'Not sold yet'}</dd>
+            ${u.owners && u.owners.length ? `<dt>On customer files</dt><dd>${u.owners.map(o => `<a href="#/customer/${o.customer_id}">${esc(o.name)}</a>${o.purchased_on ? ' (' + fmtDate(o.purchased_on) + ')' : ''}`).join(' → ')}</dd>` : ''}
+            <dt>Battery / charger</dt><dd>${esc(YNNA[u.battery || ''])} / ${esc(YNNA[u.charger || ''])}${u.battery_serials ? ' · serials ' + esc(u.battery_serials) : ''}</dd></dl></div>
         <div class="panel" style="margin-top:16px"><h3>Details</h3>${usedForm(u)}</div>
       </div>
       <div>

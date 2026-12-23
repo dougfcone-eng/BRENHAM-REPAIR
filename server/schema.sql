@@ -725,3 +725,18 @@ CREATE TABLE IF NOT EXISTS sale_wos (
 );
 ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS wo_id integer REFERENCES work_orders(id) ON DELETE SET NULL;
 INSERT INTO sale_wos(sale_id, wo_id) SELECT id, wo_id FROM sales WHERE wo_id IS NOT NULL ON CONFLICT DO NOTHING;
+
+-- Used equipment: does it come with a battery and charger
+ALTER TABLE used_units ADD COLUMN IF NOT EXISTS battery text NOT NULL DEFAULT '';   -- '', yes, no, na
+ALTER TABLE used_units ADD COLUMN IF NOT EXISTS charger text NOT NULL DEFAULT '';   -- '', yes, no, na
+ALTER TABLE used_units ADD COLUMN IF NOT EXISTS battery_serials text NOT NULL DEFAULT '';
+
+-- A customer's own price for an item (saved from a sale), used the next time it's added to their sale
+CREATE TABLE IF NOT EXISTS customer_prices (
+  customer_id integer NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  item_id     integer NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  price       numeric(10,2) NOT NULL,
+  saved_by    integer REFERENCES staff(id) ON DELETE SET NULL,
+  saved_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (customer_id, item_id)
+);
