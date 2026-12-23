@@ -76,7 +76,11 @@ r.get('/my-prefs', wrap(async (req, res) => {
   res.json(p ? p.value : {});
 }));
 r.put('/my-prefs', wrap(async (req, res) => {
-  const v = { sheet_columns: cleanCols((req.body || {}).sheet_columns) };
+  const b = req.body || {};
+  // Column widths in pixels, per sheet: { rent_mowers: { tag: 80, unit: 240 } }
+  const widths = Object.fromEntries(Object.entries(b.sheet_widths && typeof b.sheet_widths === 'object' ? b.sheet_widths : {}).filter(([k]) => /^[a-z_]{1,40}$/.test(k)).slice(0, 40)
+    .map(([k, m]) => [k, Object.fromEntries(Object.entries(m && typeof m === 'object' ? m : {}).filter(([c, w]) => /^[a-z_]{1,30}$/.test(c) && Number(w) >= 40 && Number(w) <= 900).slice(0, 60).map(([c, w]) => [c, Math.round(Number(w))]))]));
+  const v = { sheet_columns: cleanCols(b.sheet_columns), sheet_widths: widths };
   await db.q('INSERT INTO staff_prefs(staff_id, value) VALUES ($1,$2) ON CONFLICT (staff_id) DO UPDATE SET value = EXCLUDED.value', [req.staff.id, JSON.stringify(v)]);
   res.json(v);
 }));

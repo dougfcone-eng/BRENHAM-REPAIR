@@ -21,7 +21,23 @@ function rentTabs(units, active) {
     ${mowers.map(u => tab('#/rental/' + u.id, 'Tag ' + esc(u.tag), active === u.id, RENT_ST[u.status][1])).join('')}
     ${hand.length ? tab('#/rentals/handheld', 'Demo 2-stroke', active === 'handheld') : ''}${hand.map(u => tab('#/rental/' + u.id, esc(u.tag), active === u.id, RENT_ST[u.status][1])).join('')}</nav>`;
 }
-const rentStatusCell = u => `<td class="rst ${RENT_ST[u.status][1]}"><b>${u.status === 'available' ? 'Available' : u.status === 'out' ? 'Out' : u.status === 'shop' ? 'In shop' : 'Retired'}</b></td>`;
+const rentStatusCell = u => u.status === 'retired' ? `<td class="rst c-n"><b>Retired</b></td>`
+  : `<td class="rst ${RENT_ST[u.status][1]}"><select class="rstsel" data-id="${u.id}" data-was="${u.status}" aria-label="Change the status of ${esc(u.tag)}">
+      <option value="available" ${u.status === 'available' ? 'selected' : ''}>Available</option><option value="out" ${u.status === 'out' ? 'selected' : ''}>Out</option><option value="shop" ${u.status === 'shop' ? 'selected' : ''}>In shop</option></select></td>`;
+// Changing Status: Out asks who has it and the hours; Available from Out asks the hours coming back, so the trip log stays right
+document.addEventListener('change', async e => {
+  const el = e.target;
+  if (!el.classList.contains('rstsel')) return;
+  const id = el.dataset.id, was = el.dataset.was, to = el.value;
+  if (to === was) return;
+  try {
+    if (to === 'out') { if (was === 'shop') await POST(`/rentals/${id}/ready`, {}); location.hash = `#/rental/${id}?out`; return; }
+    if (was === 'out') { toast(to === 'shop' ? 'Check it in and pick Service or Repair needed' : 'Check it in: type the hours coming back'); location.hash = `#/rental/${id}?in${to === 'shop' ? '-shop' : ''}`; return; }
+    if (to === 'available') { await POST(`/rentals/${id}/ready`, {}); toast('Changed to Available'); }
+    if (to === 'shop') { await POST(`/rentals/${id}/shop`, {}); toast('Changed to In shop'); }
+    refresh();
+  } catch (er) { el.value = was; oops(er); }
+});
 const rentRepair = u => (u.status === 'shop' && u.last_trip ? `${esc(app.cache.rent.labels.RETURN[u.last_trip.return_status] || '')}${u.last_trip.notes ? ': ' + esc(u.last_trip.notes) : ''}` : '');
 
 // Column setup: the gear on the left of a sheet opens a list of its columns to show, hide and reorder.
@@ -44,15 +60,91 @@ function colsPanel(key, cols) {
   const byK = Object.fromEntries(cols.map(c => [c.k, c]));
   const list = colsLoad(key, cols);
   return `<div class="panel colspanel noprint"><h3 style="margin-top:0">Columns</h3>
-    <p class="hint" style="margin-top:0">Check the columns to show. Use the arrows to move a column left or right across the top. Saved for you, on any device you sign in on. Nobody else's columns change.</p>
+    <p class="hint" style="margin-top:0">Check the columns to show. To move a column, drag its heading left or right, or use the arrows here. To make it wider or narrower, drag the right edge of its heading. Saved for you, on any device you sign in on. Nobody else's columns change.</p>
     ${list.map((x, i) => `<div class="colrow"><label class="chk"><input type="checkbox" data-act="colson" data-key="${key}" data-k="${x.k}" ${x.on ? 'checked' : ''}> ${esc(byK[x.k].label)}</label>
       <span><button class="sm" data-act="colsmove" data-key="${key}" data-k="${x.k}" data-d="-1" ${i ? '' : 'disabled'} aria-label="Move up">▲</button><button class="sm" data-act="colsmove" data-key="${key}" data-k="${x.k}" data-d="1" ${i < list.length - 1 ? '' : 'disabled'} aria-label="Move down">▼</button></span></div>`).join('')}
     <div class="acts" style="justify-content:flex-start"><button class="pri" data-act="colsopen" data-key="${key}">Done</button><button data-act="colsreset" data-key="${key}">Back to the spreadsheet's columns</button></div></div>`;
 }
+// Spreadsheet-style headings: drag a heading left or right to move the column, drag its right edge to resize it.
+// Works with a finger or a mouse. Saved for the person signed in.
+const colW = key => (((app.prefs || {}).sheet_widths || {})[key]) || {};
+// With saved widths the table is exactly as wide as its columns (gear 44px, plus the buttons column)
+// Narrowest a column can be and still read well (the gear and button columns keep their own widths)
+const colMin = k => (!k ? 0 : k === 'status' || k === 'ret' ? 130 : k === 'tag' || k === 'days' ? 70 : k === 'hours' || k === 'hout' || k === 'hin' || k === 'used' ? 90 : 110);
+const colsWidth = (key, shown, extra) => { const w = colW(key); if (!Object.keys(w).length) return '';
+  return `style="width:${44 + extra + shown.reduce((n, c) => n + (w[c.k] || 140), 0)}px"`; };
+const colsFixed = key => (Object.keys(colW(key)).length ? 'fixedcols' : '');
+const thCells = (key, shown) => shown.map(c => { const w = colW(key)[c.k];
+  return `<th data-k="${c.k}" class="mv${c.n ? ' n' : ''}" ${w ? `style="width:${w}px"` : ''}><span class="thl">${esc(c.label)}</span><span class="colgrip" aria-hidden="true"></span></th>`; }).join('');
+async function prefsSave(patch) {
+  try { app.prefs = await PUT('/my-prefs', { sheet_columns: (app.prefs || {}).sheet_columns || {}, sheet_widths: (app.prefs || {}).sheet_widths || {}, ...patch }); } catch (e) { oops(e); }
+}
+let colDrag = null;
+document.addEventListener('pointerdown', e => {
+  const th = e.target.closest('table[data-colkey] th[data-k]');
+  if (!th || e.button > 0) return;
+  const table = th.closest('table'), key = table.dataset.colkey;
+  const grip = e.target.closest('.colgrip');
+  colDrag = { th, table, key, grip: !!grip, x0: e.clientX, w0: th.getBoundingClientRect().width, moved: false, id: e.pointerId };
+  if (grip) {
+    // Fix every column at its current width first, so only this one changes
+    if (!table.classList.contains('fixedcols')) { let tw = 0; for (const h of table.querySelectorAll('thead th')) { const w = Math.max(h.getBoundingClientRect().width, colMin(h.dataset.k)); tw += w; h.style.width = w + 'px'; } table.style.width = tw + 'px'; table.classList.add('fixedcols'); }
+    e.preventDefault();
+  }
+  th.setPointerCapture?.(e.pointerId);
+});
+document.addEventListener('pointermove', e => {
+  const d = colDrag; if (!d || e.pointerId !== d.id) return;
+  const dx = e.clientX - d.x0;
+  if (d.grip) {
+    d.moved = true; d.th.style.width = Math.max(Math.min(colMin(d.th.dataset.k), 60), Math.min(900, d.w0 + dx)) + 'px';
+    d.table.style.width = [...d.table.querySelectorAll('thead th')].reduce((n, h) => n + parseFloat(h.style.width || h.getBoundingClientRect().width), 0) + 'px';
+    return;
+  }
+  if (!d.moved && Math.abs(dx) < 10) return;
+  d.moved = true; d.th.classList.add('dragging');
+  for (const h of d.table.querySelectorAll('thead th[data-k]')) h.classList.remove('dropl', 'dropr');
+  const over = [...d.table.querySelectorAll('thead th[data-k]')].find(h => { const r = h.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right; });
+  d.over = over && over !== d.th ? over : null;
+  if (d.over) { const r = d.over.getBoundingClientRect(); d.after = e.clientX > r.left + r.width / 2; d.over.classList.add(d.after ? 'dropr' : 'dropl'); }
+});
+const colDragEnd = async e => {
+  const d = colDrag; if (!d || e.pointerId !== d.id) return;
+  colDrag = null;
+  d.th.classList.remove('dragging');
+  for (const h of d.table.querySelectorAll('thead th[data-k]')) h.classList.remove('dropl', 'dropr');
+  if (!d.moved) return;
+  window.__colDragged = Date.now(); // the click that follows a drag does nothing
+  if (d.grip) {
+    const all = { ...((app.prefs || {}).sheet_widths || {}) };
+    const m = {};
+    for (const h of d.table.querySelectorAll('thead th[data-k]')) m[h.dataset.k] = Math.round(h.getBoundingClientRect().width);
+    all[d.key] = m;
+    await prefsSave({ sheet_widths: all });
+    return;
+  }
+  if (!d.over || e.type === 'pointercancel') return;
+  // New order: the full list (hidden columns too), with the dragged column moved next to the one it was dropped on
+  const panelCols = app.cache.colDefs?.[d.key];
+  if (!panelCols) return;
+  const l = colsLoad(d.key, panelCols);
+  const from = l.findIndex(x => x.k === d.th.dataset.k);
+  const [item] = l.splice(from, 1);
+  let to = l.findIndex(x => x.k === d.over.dataset.k);
+  if (d.after) to++;
+  l.splice(to, 0, item);
+  const all = { ...((app.prefs || {}).sheet_columns || {}) }; all[d.key] = l;
+  await prefsSave({ sheet_columns: all });
+  refresh();
+};
+document.addEventListener('pointerup', colDragEnd);
+document.addEventListener('pointercancel', colDragEnd);
+document.addEventListener('click', e => { if (window.__colDragged && Date.now() - window.__colDragged < 400 && e.target.closest('table[data-colkey] thead')) { e.stopPropagation(); e.preventDefault(); } }, true);
+
 async function colsSave(key, list) {
   const all = { ...((app.prefs || {}).sheet_columns || {}) };
   if (list) all[key] = list; else delete all[key];
-  try { app.prefs = await PUT('/my-prefs', { sheet_columns: all }); } catch (e) { oops(e); }
+  await prefsSave({ sheet_columns: all });
   refresh();
 }
 // The panel's current list (in screen order) is read back from the page, so it holds every column
@@ -70,7 +162,7 @@ Object.assign(ACT, {
     [l[i], l[j]] = [l[j], l[i]];
     colsSave(d.key, l);
   },
-  colsreset: d => { toast('Columns back to the spreadsheet layout'); colsSave(d.key, null); }
+  colsreset: async d => { const w = { ...((app.prefs || {}).sheet_widths || {}) }; delete w[d.key]; await prefsSave({ sheet_widths: w }); toast('Columns back to the spreadsheet layout'); colsSave(d.key, null); }
 });
 
 async function pageRentals(which) {
@@ -115,6 +207,7 @@ async function pageRentals(which) {
   ];
   const tkey = hand ? 'rent_hand' : 'rent_mowers';
   const shown = colsShown(tkey, cols);
+  (app.cache.colDefs = app.cache.colDefs || {})[tkey] = cols;
   const rows = list.map(u => `<tr data-href="#/rental/${u.id}"><td class="noprint"></td>${shown.map(c => c.cell(u)).join('')}${act(u)}</tr>`).join('');
   const anyWaits = d.waits.filter(w => !w.unit_id);
   frame('#/sales', `${salesNav('#/rentals')}
@@ -123,7 +216,7 @@ async function pageRentals(which) {
     ${rentTabs(d.units, hand ? 'handheld' : 'mowers')}
     <div id="rentform"></div>
     ${colsPanel(tkey, cols)}
-    <div class="scroll"><table class="wtbl rsheet"><thead><tr>${gearTh(tkey)}${shown.map(c => `<th${c.n ? ' class="n"' : ''}>${esc(c.label)}</th>`).join('')}<th class="noprint"></th></tr></thead>
+    <div class="scroll"><table class="wtbl rsheet ${colsFixed(tkey)}" data-colkey="${tkey}" ${colsWidth(tkey, shown, 160)}><thead><tr>${gearTh(tkey)}${thCells(tkey, shown)}<th class="noprint actth" style="width:160px"></th></tr></thead>
       <tbody>${rows || '<tr><td colspan="20" class="mut">No units yet. A manager can add them, or bring in your demo spreadsheet below.</td></tr>'}</tbody></table></div>
     <p class="hint">Tap a row, or its tab at the top, to see that unit's sheet with every trip out.</p>
     <div class="panel" style="margin-top:16px"><h3 style="margin-top:0">Wait list for the first one available</h3>
@@ -171,6 +264,7 @@ async function pageRental(id) {
   ];
   const lkey = hand ? 'rent_log_hand' : 'rent_log';
   const lshown = colsShown(lkey, lcols);
+  (app.cache.colDefs = app.cache.colDefs || {})[lkey] = lcols;
   const want = (location.hash.split('?')[1] || '');
   frame('#/sales', `${salesNav('#/rentals')}
     <div class="bar"><h2>Demos & rentals</h2>${isMgr() ? `<button data-act="rentedit" data-id="${u.id}">Change unit details</button>` : ''}</div>
@@ -181,7 +275,7 @@ async function pageRental(id) {
       <span>${hr(u.hours)} hours</span><span>${u.owner === 'rental' ? 'BRC owned / Commercial rental' : 'Demo'}</span>${pill(RENT_ST[u.status])}
       ${swapNote(u) ? `<span>${swapNote(u)}</span>` : ''}${u.notes ? `<span class="mut">${esc(u.notes)}</span>` : ''}</div>
     ${colsPanel(lkey, lcols)}
-    <div class="scroll"><table class="wtbl rsheet rentlog"><thead><tr>${gearTh(lkey)}${lshown.map(c => `<th${c.n ? ' class="n"' : ''}>${esc(c.label)}</th>`).join('')}${isMgr() ? '<th class="noprint"></th>' : ''}</tr></thead><tbody>
+    <div class="scroll"><table class="wtbl rsheet rentlog ${colsFixed(lkey)}" data-colkey="${lkey}" ${colsWidth(lkey, lshown, isMgr() ? 80 : 0)}><thead><tr>${gearTh(lkey)}${thCells(lkey, lshown)}${isMgr() ? '<th class="noprint actth" style="width:80px"></th>' : ''}</tr></thead><tbody>
       ${u.history.map(t => `<tr class="${t.open ? 'open' : ''}"><td class="noprint"></td>${lshown.map(c => c.cell(t)).join('')}
         ${isMgr() ? `<td class="noprint"><button class="sm" data-act="renttripfix" data-id="${t.id}">Fix</button></td>` : ''}</tr>
         <tr id="rtf${t.id}" hidden><td colspan="20"></td></tr>`).join('') || '<tr><td colspan="20" class="mut">No trips yet.</td></tr>'}
@@ -211,7 +305,9 @@ async function pageRental(id) {
     <div class="panel" style="margin-top:14px"><h3 style="margin-top:0">Wait list for ${esc(u.tag)}</h3>
       ${waits.filter(w => w.unit_id).map(w => `<p style="display:flex;justify-content:space-between;gap:10px"><span><b>${esc(w.customer_name || w.renter_name)}</b>${w.note ? ' · ' + esc(w.note) : ''}</span><button class="sm" data-act="rentwaitdel" data-id="${w.id}">Remove</button></p>`).join('') || '<p class="mut" style="margin:0">Nobody waiting for this one.</p>'}
       ${rentWaitForm(u.id)}</div>`);
-  if (want) document.querySelector(want === 'in' ? '[data-form=rentin]' : '[data-form=rentout]')?.scrollIntoView({ block: 'start' });
+  if (want) document.querySelector(want.startsWith('in') ? '[data-form=rentin]' : '[data-form=rentout]')?.scrollIntoView({ block: 'start' });
+  if (want === 'in-shop') { const r = document.querySelector('[name=return_status][value=service]'); if (r) r.checked = true; }
+  document.querySelector(want.startsWith('in') ? '[name=hours_in]' : want === 'out' ? '[data-form=rentout] .rentcs' : 'x')?.focus();
 }
 
 function rentUnitForm(u) {

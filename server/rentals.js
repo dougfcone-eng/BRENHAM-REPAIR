@@ -259,6 +259,14 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     res.json({ ok: true });
   }));
 
+  // Send an available unit to the shop (it came in needing work without a trip, or someone spotted a problem)
+  r.post('/rentals/:id/shop', counter, wrap(async (req, res) => {
+    const u = await db.one("UPDATE rental_units SET status='shop' WHERE id=$1 AND status='available' RETURNING *", [Number(req.params.id)]);
+    if (!u) throw new Bad('Only an available unit can be sent to the shop. Check it in first.');
+    await log(req.staff.id, 'rental_shop', u.tag);
+    res.json({ ok: true });
+  }));
+
   // Fix a trip (manager): wrong hours, date or renter
   r.patch('/rental-trips/:id', manager, wrap(async (req, res) => {
     const b = req.body || {};

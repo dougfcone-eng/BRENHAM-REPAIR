@@ -252,3 +252,16 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .colrow .chk{margin:0}
 .colrow span{display:flex;gap:6px}
 .colrow button{min-width:44px}
+/* Spreadsheet-style headings: drag to move, drag the right edge to resize */
+.rsheet thead th.mv{position:relative;cursor:grab;user-select:none;-webkit-user-select:none;touch-action:none}
+.rsheet thead th.mv.dragging{opacity:.5;cursor:grabbing}
+.rsheet thead th.dropl{box-shadow:inset 4px 0 0 var(--cb)}
+.rsheet thead th.dropr{box-shadow:inset -4px 0 0 var(--cb)}
+.colgrip{position:absolute;top:0;right:-6px;width:14px;height:100%;cursor:col-resize;z-index:2;touch-action:none}
+.colgrip::after{content:'';position:absolute;top:20%;bottom:20%;left:6px;width:2px;background:var(--line)}
+.rsheet thead th.mv:hover .colgrip::after{background:var(--cb)}
+.rsheet.fixedcols{table-layout:fixed;min-width:0;max-width:none}
+.rsheet.fixedcols td,.rsheet.fixedcols th{overflow:hidden;overflow-wrap:anywhere}
+.rsheet th.gearth{width:44px}
+.rsheet td.rst{padding:4px}
+.rstsel{width:100%;min-height:40px;font-weight:700;color:var(--c);background:var(--ct);border:1px solid var(--c);border-radius:8px;padding:0 6px}
