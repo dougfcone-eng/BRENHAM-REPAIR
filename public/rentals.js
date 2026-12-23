@@ -23,7 +23,7 @@ function swapNote(u) {
 function rentTabs(units, active) {
   const mowers = units.filter(u => u.kind !== 'handheld'), hand = units.filter(u => u.kind === 'handheld');
   const tab = (href, label, on, cls = '', color = SHEET_GREEN) => `<a href="${href}" class="rtab ${cls}" style="--hc:${color}" ${on ? 'aria-current="page"' : ''}>${label}</a>`;
-  return `<nav class="subnav rsheets" aria-label="Sheets">${tab('#/rentals', 'Demo mowers', active === 'mowers')}
+  return `<nav class="subnav rsheets" aria-label="Sheets">${tab('#/rentals', 'All tags', active === 'all')}${tab('#/rentals/mowers', 'Demo mowers', active === 'mowers')}
     ${mowers.map(u => tab('#/rental/' + u.id, 'Tag ' + esc(u.tag), active === u.id, '', tagColor(u))).join('')}
     ${hand.length ? tab('#/rentals/handheld', 'Demo 2-stroke', active === 'handheld') : ''}${hand.map(u => tab('#/rental/' + u.id, esc(u.tag), active === u.id)).join('')}</nav>`;
 }
@@ -58,6 +58,78 @@ document.addEventListener('change', async e => {
   if (!el.classList.contains('rrepsel')) return;
   try { await POST(`/rentals/${el.dataset.id}/repair`, { repair_status: el.value }); toast('Repair status saved'); refresh(); } catch (er) { oops(er); }
 });
+
+// ---------- Typing in a cell: tap it, type, then Enter or tap away to save (Esc puts it back) ----------
+const dval = d => (d ? String(d).slice(0, 10) : '');
+// Attributes for an editable cell; nothing when this person can't change it
+const ed = (kind, id, f, type, v, can = true, cls = '') => (can && id
+  ? ` class="ed ${cls}" data-edit="${kind}" data-id="${id}" data-f="${f}" data-type="${type}" data-v="${esc(v == null ? '' : String(v))}"`
+  : (cls ? ` class="${cls}"` : ''));
+document.addEventListener('click', e => {
+  const td = e.target.closest('td.ed');
+  if (!td || td.querySelector('.cellin') || e.target.closest('a, select, button')) return;
+  e.preventDefault(); e.stopPropagation();
+  const type = td.dataset.type, old = td.dataset.v;
+  td.innerHTML = `<input class="cellin" type="${type === 'date' ? 'date' : 'text'}" ${type === 'hours' ? 'inputmode="decimal"' : ''} value="${esc(old)}">`;
+  const inp = td.querySelector('input'); inp.focus(); if (inp.select && type !== 'date') inp.select();
+  let done = false;
+  const save = async keep => {
+    if (done) return; done = true;
+    if (!keep || inp.value.trim() === old) { refresh(); return; }
+    try { await POST(td.dataset.edit === 'trip' ? `/rental-trips/${td.dataset.id}/cell` : `/rentals/${td.dataset.id}/cell`, { f: td.dataset.f, v: inp.value.trim() }); toast('Saved'); } catch (er) { oops(er); }
+    refresh();
+  };
+  inp.addEventListener('keydown', k => { if (k.key === 'Enter') { k.preventDefault(); save(true); } if (k.key === 'Escape') save(false); });
+  inp.addEventListener('blur', () => save(true));
+}, true);
+
+// The Tag sheet columns, shared by each Tag sheet and the All tags sheet. Hours and dates on a finished trip are manager-only.
+function tripCols(hand, withTag) {
+  const { RETURN, BILLING } = app.cache.rent.labels;
+  const L = (k, label, cell, extra = {}) => ({ k, label, cell, ...extra });
+  const used = t => (t.hours_in != null && t.hours_out != null ? Number(t.hours_in) - Number(t.hours_out) : null);
+  const timeOk = t => t.open || isMgr();
+  return [
+    ...(withTag ? [L('tag', 'TAG', t => `<td class="rtagc"><a href="#/rental/${t.unit_id}" class="tagchip" style="--hc:${tagColor(t)}">${esc(t.tag)}</a></td>`)] : []),
+    L('name', 'NAME', t => `<td${ed('trip', t.id, 'renter_name', 'text', t.renter_name)}>${esc(t.renter_name || '')}${t.customer_id ? ` <a href="#/customer/${t.customer_id}" title="Open customer" aria-label="Open customer">↗</a>` : ''}</td>`),
+    L('ret', `RETURN STATUS OF ${hand ? 'UNIT' : 'MOWER'}`, t => `<td class="rst">${t.open ? chip('Still out', 'c-b') : pickSel('', t.id, 'return_status', RETURN, t.return_status || '', RET_C, true)}</td>`),
+    L('out', 'DATE OUT', t => `<td${ed('trip', t.id, 'out_on', 'date', dval(t.out_on), timeOk(t))}>${t.out_on ? fmtDate(t.out_on) : ''}</td>`),
+    L('in', 'DATE IN', t => `<td${ed('trip', t.id, 'in_on', 'date', dval(t.in_on), !t.open && isMgr())}>${t.in_on ? fmtDate(t.in_on) : ''}</td>`),
+    L('hout', 'HOURS OUT', t => `<td${ed('trip', t.id, 'hours_out', 'hours', t.hours_out == null ? '' : hr(t.hours_out), timeOk(t), 'n')}>${t.hours_out == null ? '' : hr(t.hours_out)}</td>`, { n: 1, off: hand }),
+    L('hin', 'HOURS IN', t => `<td${ed('trip', t.id, 'hours_in', 'hours', t.hours_in == null ? '' : hr(t.hours_in), !t.open && isMgr(), 'n')}>${t.hours_in == null ? '' : hr(t.hours_in)}${used(t) != null && used(t) < 0 ? ' <span title="Hours in is less than hours out" style="color:var(--cr)">⚠</span>' : ''}</td>`, { n: 1, off: hand }),
+    L('used', 'Hours used', t => `<td class="n">${used(t) == null || used(t) < 0 ? '' : hr(Math.round(used(t) * 10) / 10)}</td>`, { n: 1, off: true }),
+    L('days', 'Days out', t => `<td class="n">${t.out_on ? (t.in_on ? Math.max(0, Math.round((new Date(dval(t.in_on)) - new Date(dval(t.out_on))) / 86400000)) : rentDays(t.out_on)) : ''}</td>`, { n: 1, off: true }),
+    L('invoice', 'INVOICE NUMBER (IF NEEDED)', t => `<td${ed('trip', t.id, 'invoice_no', 'text', t.invoice_no)}>${esc(t.invoice_no || '')}</td>`),
+    L('notes', 'Notes', t => `<td${ed('trip', t.id, 'notes', 'text', t.notes)}>${esc(t.notes || '')}</td>`),
+    L('end_unit', 'Unit Model # & Serial # (listed at the end of term)', t => `<td${ed('trip', t.id, 'end_unit', 'text', t.end_unit)}>${esc(t.end_unit || '')}</td>`),
+    L('billing', 'Billing Status', t => `<td class="rst">${pickSel('', t.id, 'billing', BILLING, t.billing, BILL_C)}</td>`, { off: true })
+  ];
+}
+
+// ---------- All tags: every trip from every Tag sheet in one list ----------
+async function pageAllTags() {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  loading('#/sales');
+  const [d, trips] = await Promise.all([GET('/rentals' + (app.cache.rentAll ? '?all=1' : '')), GET('/rental-trips')]);
+  app.cache.rent = d;
+  const f = app.cache.allTagF || '';
+  const list = trips.filter(t => !f || (f === 'out' ? t.open : String(t.unit_id) === f));
+  const cols = tripCols(false, true);
+  const key = 'rent_all';
+  const shown = colsShown(key, cols);
+  (app.cache.colDefs = app.cache.colDefs || {})[key] = cols;
+  frame('#/sales', `${salesNav('#/rentals')}
+    <div class="bar"><h2>Demos & rentals</h2><span class="mut">${list.length} trip${list.length === 1 ? '' : 's'}</span>
+      <label style="max-width:260px">Show<select id="allf"><option value="">All tags</option><option value="out" ${f === 'out' ? 'selected' : ''}>Out right now</option>
+        ${d.units.map(u => `<option value="${u.id}" ${f === String(u.id) ? 'selected' : ''}>${esc(u.kind === 'handheld' ? u.tag : 'Tag ' + u.tag)}</option>`).join('')}</select></label></div>
+    ${rentTabs(d.units, 'all')}
+    ${colsPanel(key, cols)}
+    <div class="scroll"><table class="wtbl rsheet rentlog ${colsFixed(key)}" data-colkey="${key}" style="${colsWidth(key, shown, isMgr() ? 0 : 0)}--sheethead:${SHEET_GREEN}" data-head="1"><thead><tr>${gearTh(key)}${thCells(key, shown)}</tr></thead><tbody>
+      ${list.map((t, i) => `<tr class="${t.open ? 'open' : ''} ${i % 2 ? 'alt' : ''}"><td class="noprint" style="box-shadow:inset 5px 0 0 ${tagColor(t)}"></td>${shown.map(c => c.cell(t)).join('')}</tr>`).join('') || '<tr><td colspan="20" class="mut">No trips yet.</td></tr>'}
+    </tbody></table></div>
+    <p class="hint">Tap a cell to type in it. Tap a tag to open that unit's sheet. ${isMgr() ? '' : 'Only a manager can change hours or dates on a finished trip.'}</p>`);
+}
+document.addEventListener('change', e => { if (e.target.id === 'allf') { app.cache.allTagF = e.target.value; refresh(); } });
 
 // Column setup: the gear on the left of a sheet opens a list of its columns to show, hide and reorder.
 // Saved for the person signed in, so it follows them to any device. Nobody else's columns change.
@@ -185,6 +257,7 @@ Object.assign(ACT, {
 });
 
 async function pageRentals(which) {
+  if (!which || which === 'all') return pageAllTags();
   if (!isCounter()) { location.hash = '#/'; return; }
   loading('#/sales');
   const d = app.cache.rent = await GET('/rentals' + (app.cache.rentAll ? '?all=1' : ''));
@@ -192,42 +265,42 @@ async function pageRentals(which) {
   const list = d.units.filter(u => (u.kind === 'handheld') === hand);
   const count = s => list.filter(u => u.status === s).length;
   const B = d.labels.BILLING;
-  const who = u => (u.status === 'out' ? (u.customer_id ? `<a href="#/customer/${u.customer_id}">${esc(u.customer_name || u.renter_name)}</a>` : esc(u.renter_name || '')) : '');
+  const who = u => (u.status === 'out' ? `${esc(u.customer_name || u.renter_name || '')}${u.customer_id ? ` <a href="#/customer/${u.customer_id}" title="Open customer" aria-label="Open customer">↗</a>` : ''}` : '');
   const act = u => `<td class="noprint">${u.status === 'out' ? `<a class="btnlink sm c-b" href="#/rental/${u.id}?in">Check in</a>` : u.status === 'available' || u.status === 'reserved' ? `<a class="btnlink sm" href="#/rental/${u.id}?out">Check out</a>` : ''}</td>`;
   const C = (k, label, cell, extra = {}) => ({ k, label, cell, ...extra });
   const outDate = u => (u.status === 'out' && u.out_on ? fmtDate(u.out_on) : '');
   const cols = hand ? [
-    C('model', 'MODEL', u => `<td><b>${esc(u.model_no || u.description)}</b></td>`),
-    C('serial', 'Serial#', u => `<td class="mono">${esc(u.serial)}</td>`),
+    C('model', 'MODEL', u => `<td${ed('unit', u.id, 'model_no', 'text', u.model_no, isMgr())}><a href="#/rental/${u.id}"><b>${esc(u.model_no || u.description)}</b></a></td>`),
+    C('serial', 'Serial#', u => `<td${ed('unit', u.id, 'serial', 'text', u.serial, isMgr(), 'mono')}>${esc(u.serial)}</td>`),
     C('status', 'Status', rentStatusCell),
-    C('renter', "Renter's Name", u => `<td>${who(u)}</td>`),
-    C('out', 'Date Out', u => `<td>${outDate(u)}</td>`),
+    C('renter', "Renter's Name", u => `<td${ed('trip', u.status === 'out' && u.trip_id, 'renter_name', 'text', u.renter_name)}>${who(u)}</td>`),
+    C('out', 'Date Out', u => `<td${ed('trip', u.status === 'out' && u.trip_id, 'out_on', 'date', dval(u.out_on))}>${outDate(u)}</td>`),
     C('in', 'Date In', u => `<td>${u.status !== 'out' && u.last_trip?.in_on ? fmtDate(u.last_trip.in_on) : ''}</td>`),
     C('billing', 'Billing Status', u => `<td class="rst">${u.status === 'out' && u.trip_id ? pickSel('', u.trip_id, 'billing', B, u.billing, BILL_C) : ''}</td>`),
     C('repair', 'Repair Status (if needed)', rentRepairCell),
     C('wait', 'WAIT LIST (1st available)', u => `<td>${esc(u.wait_names || '')}</td>`, { wait: 1 }),
     C('days', 'Days out', u => `<td class="n">${u.status === 'out' && u.out_on ? rentDays(u.out_on) : ''}</td>`, { off: true, n: 1 }),
-    C('notes', 'Unit notes', u => `<td>${esc(u.notes || '')}</td>`, { off: true })
+    C('notes', 'Unit notes', u => `<td${ed('unit', u.id, 'notes', 'text', u.notes, isMgr())}>${esc(u.notes || '')}</td>`, { off: true })
   ] : [
-    C('tag', 'Tag', u => `<td class="rtagc"><b>${esc(u.tag)}</b></td>`),
-    C('unit', 'Unit', u => `<td>${esc(rentWhat(u))}${u.swap_at != null && u.hours != null && Number(u.swap_at) - Number(u.hours) <= 50 ? `<br>${swapNote(u)}` : ''}</td>`),
+    C('tag', 'Tag', u => `<td class="rtagc"><a href="#/rental/${u.id}" class="tagchip" style="--hc:${tagColor(u)}">${esc(u.tag)}</a></td>`),
+    C('unit', 'Unit', u => `<td${ed('unit', u.id, 'description', 'text', u.description, isMgr())}>${esc(rentWhat(u))}${u.swap_at != null && u.hours != null && Number(u.swap_at) - Number(u.hours) <= 50 ? `<br>${swapNote(u)}` : ''}</td>`),
     C('status', 'Status', rentStatusCell),
-    C('renter', "Renter's Name", u => `<td>${who(u)}</td>`),
-    C('out', 'Date Out', u => `<td>${outDate(u)}</td>`),
-    C('hours', 'Hours OUT', u => `<td class="n">${hr(u.status === 'out' ? u.hours_out : u.hours)}</td>`, { n: 1 }),
+    C('renter', "Renter's Name", u => `<td${ed('trip', u.status === 'out' && u.trip_id, 'renter_name', 'text', u.renter_name)}>${who(u)}</td>`),
+    C('out', 'Date Out', u => `<td${ed('trip', u.status === 'out' && u.trip_id, 'out_on', 'date', dval(u.out_on))}>${outDate(u)}</td>`),
+    C('hours', 'Hours OUT', u => u.status === 'out' ? `<td${ed('trip', u.trip_id, 'hours_out', 'hours', hr(u.hours_out), true, 'n')}>${hr(u.hours_out)}</td>` : `<td${ed('unit', u.id, 'hours', 'hours', u.hours == null ? '' : hr(u.hours), isMgr(), 'n')}>${hr(u.hours)}</td>`, { n: 1 }),
     C('billing', 'Billing Status', u => `<td class="rst">${u.status === 'out' && u.trip_id ? pickSel('', u.trip_id, 'billing', B, u.billing, BILL_C) : ''}</td>`),
     C('repair', 'Repair Status (if needed)', rentRepairCell),
     C('wait', 'WAIT LIST (1st available)', u => `<td>${esc(u.wait_names || '')}</td>`, { wait: 1 }),
-    C('model', 'Model #', u => `<td>${esc(u.model_no || '')}</td>`, { off: true }),
-    C('serial', 'Serial #', u => `<td class="mono">${esc(u.serial || '')}</td>`, { off: true }),
+    C('model', 'Model #', u => `<td${ed('unit', u.id, 'model_no', 'text', u.model_no, isMgr())}>${esc(u.model_no || '')}</td>`, { off: true }),
+    C('serial', 'Serial #', u => `<td${ed('unit', u.id, 'serial', 'text', u.serial, isMgr(), 'mono')}>${esc(u.serial || '')}</td>`, { off: true }),
     C('days', 'Days out', u => `<td class="n">${u.status === 'out' && u.out_on ? rentDays(u.out_on) : ''}</td>`, { off: true, n: 1 }),
     C('owner', 'Demo or rental', u => `<td>${u.owner === 'rental' ? 'BRC owned rental' : 'Demo'}</td>`, { off: true }),
-    C('notes', 'Unit notes', u => `<td>${esc(u.notes || '')}</td>`, { off: true })
+    C('notes', 'Unit notes', u => `<td${ed('unit', u.id, 'notes', 'text', u.notes, isMgr())}>${esc(u.notes || '')}</td>`, { off: true })
   ];
   const tkey = hand ? 'rent_hand' : 'rent_mowers';
   const shown = colsShown(tkey, cols);
   (app.cache.colDefs = app.cache.colDefs || {})[tkey] = cols;
-  const rows = list.map((u, i) => `<tr data-href="#/rental/${u.id}" class="${i % 2 ? 'alt' : ''}"><td class="noprint"></td>${shown.map(c => c.cell(u)).join('')}${act(u)}</tr>`).join('');
+  const rows = list.map((u, i) => `<tr class="${i % 2 ? 'alt' : ''}"><td class="noprint"></td>${shown.map(c => c.cell(u)).join('')}${act(u)}</tr>`).join('');
   const anyWaits = d.waits.filter(w => !w.unit_id);
   frame('#/sales', `${salesNav('#/rentals')}
     <div class="bar"><h2>Demos & rentals</h2><span class="mut">${count('available')} available · ${count('reserved')} reserved · ${count('out')} out · ${count('shop')} in REPAIR</span>
@@ -237,7 +310,7 @@ async function pageRentals(which) {
     ${colsPanel(tkey, cols)}
     <div class="scroll"><table class="wtbl rsheet ${colsFixed(tkey)}" data-colkey="${tkey}" style="${colsWidth(tkey, shown, 160)}--sheethead:${SHEET_GREEN}" data-head="1"><thead><tr>${gearTh(tkey)}${thCells(tkey, shown)}<th class="noprint actth" style="width:160px"></th></tr></thead>
       <tbody>${rows || '<tr><td colspan="20" class="mut">No units yet. A manager can add them, or bring in your demo spreadsheet below.</td></tr>'}</tbody></table></div>
-    <p class="hint">Tap a row, or its tab at the top, to see that unit's sheet with every trip out.</p>
+    <p class="hint">Tap a cell to type in it. Tap a tag, or its tab at the top, to open that unit's sheet.${isMgr() ? '' : ' Only a manager can change a unit\'s details.'}</p>
     <div class="panel" style="margin-top:16px"><h3 style="margin-top:0">Wait list for the first one available</h3>
       ${anyWaits.length ? `<div class="list">${anyWaits.map(w => `<div class="c-y" style="display:flex;gap:10px;align-items:center;justify-content:space-between"><span><b>${esc(w.customer_name || w.renter_name)}</b>${w.note ? ' · ' + esc(w.note) : ''} <small class="mut">since ${fmtDate(w.created_at)}</small></span><button class="sm" data-act="rentwaitdel" data-id="${w.id}">Remove</button></div>`).join('')}</div>` : '<p class="mut" style="margin:0">Nobody.</p>'}
       ${rentWaitForm('')}</div>
@@ -266,22 +339,8 @@ async function pageRental(id) {
   const waits = u.wait_list;
   const opts = (o, cur) => Object.entries(o).map(([k, v]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(v)}</option>`).join('');
   if (!app.cache.rent) app.cache.rent = await GET('/rentals');
-  const L = (k, label, cell, extra = {}) => ({ k, label, cell, ...extra });
   const hand = u.kind === 'handheld';
-  const lcols = [
-    L('name', 'NAME', t => `<td>${t.customer_id ? `<a href="#/customer/${t.customer_id}">${esc(t.customer_name || t.renter_name)}</a>` : esc(t.renter_name || '')}</td>`),
-    L('ret', `RETURN STATUS OF ${hand ? 'UNIT' : 'MOWER'}`, t => `<td class="rst">${t.open ? chip('Still out', 'c-b') : pickSel('', t.id, 'return_status', RETURN, t.return_status || '', RET_C, true)}</td>`),
-    L('out', 'DATE OUT', t => `<td>${t.out_on ? fmtDate(t.out_on) : ''}</td>`),
-    L('in', 'DATE IN', t => `<td>${t.in_on ? fmtDate(t.in_on) : ''}</td>`),
-    L('hout', 'HOURS OUT', t => `<td class="n">${t.hours_out == null ? '' : hr(t.hours_out)}</td>`, { n: 1, off: hand }),
-    L('hin', 'HOURS IN', t => `<td class="n">${t.hours_in == null ? '' : hr(t.hours_in)}${used(t) != null && used(t) < 0 ? ' <span title="Hours in is less than hours out" style="color:var(--cr)">⚠</span>' : ''}</td>`, { n: 1, off: hand }),
-    L('used', 'Hours used', t => `<td class="n">${used(t) == null || used(t) < 0 ? '' : hr(Math.round(used(t) * 10) / 10)}</td>`, { n: 1, off: true }),
-    L('days', 'Days out', t => `<td class="n">${t.out_on ? (t.in_on ? Math.max(0, Math.round((new Date(String(t.in_on).slice(0, 10)) - new Date(String(t.out_on).slice(0, 10))) / 86400000)) : rentDays(t.out_on)) : ''}</td>`, { n: 1, off: true }),
-    L('invoice', 'INVOICE NUMBER (IF NEEDED)', t => `<td>${esc(t.invoice_no || '')}</td>`),
-    L('notes', 'Notes', t => `<td>${esc(t.notes || '')}</td>`),
-    L('end_unit', 'Unit Model # & Serial # (listed at the end of term)', t => `<td>${esc(t.end_unit || '')}</td>`),
-    L('billing', 'Billing Status', t => `<td class="rst">${pickSel('', t.id, 'billing', BILLING, t.billing, BILL_C)}</td>`, { off: true })
-  ];
+  const lcols = tripCols(hand);
   const lkey = hand ? 'rent_log_hand' : 'rent_log';
   const lshown = colsShown(lkey, lcols);
   (app.cache.colDefs = app.cache.colDefs || {})[lkey] = lcols;

@@ -161,6 +161,11 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
       labels: { RETURN, BILLING, REPAIR, STATUS }
     });
   }));
+  // Every trip from every Tag sheet, in one list
+  r.get('/rental-trips', counter, wrap(async (req, res) => {
+    res.json(await db.all(`SELECT t.*, u.tag, u.kind, u.color, c.name AS customer_name FROM rental_trips t JOIN rental_units u ON u.id = t.unit_id
+      LEFT JOIN customers c ON c.id = t.customer_id WHERE u.status <> 'retired' ORDER BY u.kind = 'handheld', length(u.tag), u.tag, t.open, t.id LIMIT 5000`));
+  }));
   r.get('/rentals/:id', counter, wrap(async (req, res) => {
     const u = await db.one(`${UNIT_LIST} WHERE u.id = $1`, [Number(req.params.id)]);
     if (!u) throw new Bad('Unit not found.', 404);
@@ -279,6 +284,51 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     const u = await db.one('UPDATE rental_units SET repair_status=$2 WHERE id=$1 RETURNING tag', [Number(req.params.id), v]);
     if (!u) throw new Bad('Unit not found.', 404);
     await log(req.staff.id, 'rental_repair', `${u.tag}: ${REPAIR[v] || 'blank'}`);
+    res.json({ ok: true });
+  }));
+
+  // Typing straight into a sheet cell. Text cells are open to the counter; hours and dates on a finished trip,
+  // and the unit's own details, are manager-only. Every change goes in Activity.
+  const TRIP_CELLS = { renter_name: 'text', out_on: 'date', in_on: 'date', hours_out: 'hours', hours_in: 'hours', invoice_no: 'text', notes: 'text', end_unit: 'text' };
+  const UNIT_CELLS = { description: 'text', model_no: 'text', serial: 'text', notes: 'text', hours: 'hours' };
+  const isMgr = req => ['manager', 'owner'].includes(req.staff.role);
+  const cellVal = (type, v, label) => {
+    if (type === 'hours') return hrs(v, label);
+    if (type === 'date') { if (v === '' || v == null) return null; const d = dateOrNull(v); if (!d) throw new Bad('Type the date like 12/23/2026.'); return d; }
+    return str(v, type === 'text' ? 500 : 200);
+  };
+  r.post('/rental-trips/:id/cell', counter, wrap(async (req, res) => {
+    const { f, v } = req.body || {};
+    if (!TRIP_CELLS[f]) throw new Bad('That cell cannot be changed here.');
+    const t = await db.one('SELECT t.*, u.tag FROM rental_trips t JOIN rental_units u ON u.id = t.unit_id WHERE t.id=$1', [Number(req.params.id)]);
+    if (!t) throw new Bad('Trip not found.', 404);
+    const timeCell = ['out_on', 'in_on', 'hours_out', 'hours_in'].includes(f);
+    if (timeCell && !t.open && !isMgr(req)) throw new Bad('Only a manager can change hours or dates on a finished trip.');
+    if ((f === 'in_on' || f === 'hours_in') && t.open) throw new Bad('Check the unit in to fill in the date and hours back.');
+    const val = cellVal(TRIP_CELLS[f], v, f === 'hours_out' ? 'Hours out' : 'Hours in');
+    const ho = f === 'hours_out' ? val : t.hours_out, hi = f === 'hours_in' ? val : t.hours_in;
+    if ((f === 'hours_out' || f === 'hours_in') && ho != null && hi != null && Number(hi) < Number(ho)) throw new Bad(`Hours in (${Number(hi)}) can't be less than hours out (${Number(ho)}).`);
+    let cid = t.customer_id;
+    if (f === 'renter_name') {
+      // A name that matches exactly one customer links to them
+      const m = val ? await db.all('SELECT id FROM customers WHERE lower(name) = lower($1) LIMIT 2', [val]) : [];
+      cid = m.length === 1 ? m[0].id : null;
+    }
+    await db.q(`UPDATE rental_trips SET ${f} = $2, customer_id = $3 WHERE id = $1`, [t.id, val, cid]);
+    if (f === 'hours_out' && t.open) await db.q('UPDATE rental_units SET hours = $2 WHERE id = $1', [t.unit_id, val]);
+    const shown = x => (x == null ? 'blank' : x instanceof Date ? x.toISOString().slice(0, 10) : String(x));
+    await log(req.staff.id, 'rental_cell', `${t.tag} trip ${t.id} ${f}: ${shown(t[f])} → ${shown(val)}`);
+    res.json({ ok: true });
+  }));
+  r.post('/rentals/:id/cell', manager, wrap(async (req, res) => {
+    const { f, v } = req.body || {};
+    if (!UNIT_CELLS[f]) throw new Bad('That cell cannot be changed here.');
+    const u = await db.one('SELECT * FROM rental_units WHERE id=$1', [Number(req.params.id)]);
+    if (!u) throw new Bad('Unit not found.', 404);
+    const val = cellVal(UNIT_CELLS[f], v, 'Hours');
+    if (f === 'description' && !val && !u.model_no) throw new Bad('Type what the machine is.');
+    await db.q(`UPDATE rental_units SET ${f} = $2 WHERE id = $1`, [u.id, f === 'hours' ? val : val || '']);
+    await log(req.staff.id, 'rental_cell', `${u.tag} ${f}: ${u[f] ?? 'blank'} → ${val ?? 'blank'}`);
     res.json({ ok: true });
   }));
 
