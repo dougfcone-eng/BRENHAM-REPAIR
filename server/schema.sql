@@ -623,3 +623,11 @@ CREATE TABLE IF NOT EXISTS po_lines (
 );
 CREATE INDEX IF NOT EXISTS po_lines_po ON po_lines(po_id);
 CREATE INDEX IF NOT EXISTS po_lines_item ON po_lines(item_id);
+
+-- Heading row some suppliers' templates start with (Scag, Lightbourn); Lightbourn wants quantity first
+ALTER TABLE suppliers ADD COLUMN IF NOT EXISTS header text NOT NULL DEFAULT '';
+UPDATE suppliers SET header = 'Item Number,Quantity', how_to = 'Their Add To Cart template: Item Number, Quantity (CSV).'
+  WHERE name = 'Scag' AND NOT EXISTS (SELECT 1 FROM seed_marks WHERE name = 'suppliers_2');
+UPDATE suppliers SET format = 'qty_item', header = 'Quantity,Item #', how_to = 'Their Quick Order Import template: Quantity, Item #.'
+  WHERE name = 'Lightbourn' AND NOT EXISTS (SELECT 1 FROM seed_marks WHERE name = 'suppliers_2');
+INSERT INTO seed_marks(name) VALUES ('suppliers_2') ON CONFLICT DO NOTHING;

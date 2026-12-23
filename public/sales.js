@@ -1122,6 +1122,7 @@ async function pageSuppliers() {
   const fopts = cur => Object.entries(sup.formats).map(([k, t]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(t)}</option>`).join('');
   const form = s => `<form class="form supform" data-form="supsave" data-id="${s ? s.id : ''}" style="max-width:none;margin:0">
     <div class="row"><label>Name<input name="name" required value="${esc(s ? s.name : '')}"></label><label>Upload file<select name="format">${fopts(s ? s.format : 'plain')}</select></label><label>Most lines a file<input name="max_lines" inputmode="numeric" value="${s && s.max_lines ? s.max_lines : ''}" placeholder="No limit"></label></div>
+    <label>Heading row at the top of the file (leave blank for none)<input name="header" value="${esc(s ? s.header : '')}" placeholder="Example: Item Number,Quantity"></label>
     <div class="row"><label>Ordering website<input name="order_url" value="${esc(s ? s.order_url : '')}" placeholder="https://"></label><label>How they take orders<input name="how_to" value="${esc(s ? s.how_to : '')}"></label></div>
     ${s ? `<label class="chk"><input type="checkbox" name="active" ${s.active ? 'checked' : ''}> Still order from them</label>` : ''}
     ${isMgr() ? `<button class="${s ? '' : 'pri'}">${s ? 'Save' : 'Add supplier'}</button>` : ''}</form>`;

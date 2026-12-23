@@ -5,7 +5,7 @@ const db = require('./db');
 const auth = require('./auth');
 
 const cents = n => Math.round(Number(n || 0) * 100) / 100;
-// Columns of each upload file. No header row; Windows line endings; UTF-8 without a byte-order mark.
+// Columns of each upload file. A heading row only when the supplier's template has one; Windows line endings; UTF-8 without a byte-order mark.
 const FORMATS = {
   plain: { name: 'No upload: print or email the order', cols: null },
   item_qty_comment: { name: 'Item number, quantity, comment', cols: ['part', 'qty', 'comment'] },
@@ -26,21 +26,21 @@ module.exports = function purchasingRoutes({ Bad, wrap, str, log }) {
   }));
   const supFields = b => {
     const f = { name: str(b.name, 80), format: FORMATS[b.format] ? b.format : 'plain', max_lines: Number(b.max_lines) > 0 ? Math.floor(Number(b.max_lines)) : null,
-      order_url: str(b.order_url, 300), how_to: str(b.how_to, 600), active: b.active === undefined ? true : !!b.active };
+      order_url: str(b.order_url, 300), how_to: str(b.how_to, 600), active: b.active === undefined ? true : !!b.active, header: str(b.header, 200).replace(/[\r\n]+/g, ' ') };
     if (!f.name) throw new Bad('Type the supplier name.');
     if (f.order_url && !/^https:\/\//i.test(f.order_url)) throw new Bad('The website must start with https://');
     return f;
   };
   r.post('/suppliers', manager, wrap(async (req, res) => {
     const f = supFields(req.body || {});
-    const s = await db.one('INSERT INTO suppliers(name, format, max_lines, order_url, how_to, active) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (name) DO NOTHING RETURNING *', Object.values(f));
+    const s = await db.one('INSERT INTO suppliers(name, format, max_lines, order_url, how_to, active, header) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (name) DO NOTHING RETURNING *', Object.values(f));
     if (!s) throw new Bad('There is already a supplier with that name.');
     await log(req.staff.id, 'supplier_add', f.name);
     res.json(s);
   }));
   r.patch('/suppliers/:id', manager, wrap(async (req, res) => {
     const f = supFields(req.body || {});
-    const s = await db.one('UPDATE suppliers SET name=$2, format=$3, max_lines=$4, order_url=$5, how_to=$6, active=$7 WHERE id=$1 RETURNING *', [Number(req.params.id), ...Object.values(f)]);
+    const s = await db.one('UPDATE suppliers SET name=$2, format=$3, max_lines=$4, order_url=$5, how_to=$6, active=$7, header=$8 WHERE id=$1 RETURNING *', [Number(req.params.id), ...Object.values(f)]);
     if (!s) throw new Bad('Supplier not found.', 404);
     await log(req.staff.id, 'supplier_edit', f.name);
     res.json(s);
@@ -57,7 +57,7 @@ module.exports = function purchasingRoutes({ Bad, wrap, str, log }) {
   }));
 
   // ---- Purchase orders ----
-  const PO_COLS = `p.*, s.name AS supplier_name, s.format, s.max_lines, s.order_url, s.how_to, st.name AS created_by_name,
+  const PO_COLS = `p.*, s.name AS supplier_name, s.format, s.header, s.max_lines, s.order_url, s.how_to, st.name AS created_by_name,
     (SELECT count(*)::int FROM po_lines l WHERE l.po_id = p.id) AS line_count,
     (SELECT COALESCE(sum(round(l.qty * l.cost, 2)), 0) FROM po_lines l WHERE l.po_id = p.id) AS total`;
   const PO_FROM = 'FROM purchase_orders p JOIN suppliers s ON s.id = p.supplier_id LEFT JOIN staff st ON st.id = p.created_by';
@@ -196,7 +196,7 @@ module.exports = function purchasingRoutes({ Bad, wrap, str, log }) {
     if (!lines.length) throw new Bad('No lines in that part.');
     const cell = v => { const s = String(v ?? '').replace(/[\r\n]+/g, ' '); return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const val = (l, k) => (k === 'part' ? l.part_no : k === 'qty' ? qtyText(l.qty) : l.comment || `PO-${p.number}`);
-    const body = lines.map(l => f.cols.map(k => cell(val(l, k))).join(',')).join('\r\n') + '\r\n';
+    const body = [...(p.header ? [p.header] : []), ...lines.map(l => f.cols.map(k => cell(val(l, k))).join(','))].join('\r\n') + '\r\n';
     const name = `PO-${p.number}-${p.supplier_name.replace(/[^A-Za-z0-9]+/g, '-')}${p.files > 1 ? '-part' + part : ''}.csv`;
     res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="${name}"`).send(body);
   }));
