@@ -464,7 +464,8 @@ async function pageHome() {
 function boardCard(w) {
   const late = w.promised_on && w.promised_on < today() && w.status !== 'ready';
   const d = daysSince(w.created_at);
-  return `<a class="card ${STAT[w.status][1]}" href="#/repair/${w.id}"><b><span class="tagno">${esc(w.tag_label)}</span>${esc(w.customer_name)}</b>
+  const find = [w.tag_label, w.customer_name, w.unit_text, w.serial, w.problem, w.tech_name, w.po_number, fmtPhone(w.customer_phone || ''), w.customer_phone, '#' + w.number].filter(Boolean).join(' ').toLowerCase();
+  return `<a class="card ${STAT[w.status][1]}" href="#/repair/${w.id}" data-find="${esc(find)}"><b><span class="tagno">${esc(w.tag_label)}</span>${esc(w.customer_name)}</b>
     <span>${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''}</span>
     <span class="pb">${esc(w.problem).slice(0, 90)}</span>
     <small>${d === 0 ? 'In today' : `In ${d} day${d === 1 ? '' : 's'}`}${w.tech_name ? ' · ' + esc(w.tech_name) : ''}${w.claim_count ? ' · Warranty' : ''}</small>
@@ -499,6 +500,11 @@ function custBoardHtml({ c, mine, myOrders }, hitId, inline) {
     ${agWarn(c)}
     ${mine.length || myOrders.length ? '' : `<p class="empty" style="margin:0 0 6px">Nothing of ${first}'s in the shop right now.</p>`}
     ${board}
+    ${isCounter() && mine.length >= 2 ? `<div class="panel combine" style="margin-top:12px"><h3 style="margin-top:0">Picking up more than one? Make one invoice</h3>
+      <p class="hint" style="margin-top:-4px">Tick the repairs going home today. They go on one invoice with all the totals, and each repair's report prints on it.</p>
+      <label class="chk"><input type="checkbox" data-act="combineall"> <b>Select all</b></label>
+      <div class="combinelist">${mine.map(w => `<label class="chk ${STAT[w.status][1]}"><input type="checkbox" class="combinewo" value="${w.id}" ${w.status === 'ready' ? 'checked' : ''}> <b>Tag ${esc(w.tag_label)}</b> · ${esc(w.unit_text)} · ${STAT[w.status][0]}</label>`).join('')}</div>
+      <button class="pri" data-act="combinego" style="min-height:56px;margin-top:8px">Make one invoice for the ticked repairs</button></div>` : ''}
     ${done.length ? `<details style="margin-top:12px"><summary>Show ${done.length} picked up before</summary><div class="list" style="margin-top:8px">${done.map(w => `<a class="c-n" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div></details>` : ''}
   </div>`;
 }
@@ -524,8 +530,20 @@ async function pageBoard(filter, sub) {
   frame('#/repairs', `<div class="bar"><h2>${closed ? 'Picked up (last 60 days)' : filter === 'ready' ? 'Ready for pickup' : 'Repair board'}</h2>
     <div class="subnav" style="margin:0"><a href="#/repairs" ${!filter ? 'aria-current="page"' : ''}>In the shop</a><a href="#/repairs/ready" ${filter === 'ready' ? 'aria-current="page"' : ''}>Ready</a><a href="#/repairs/closed" ${closed ? 'aria-current="page"' : ''}>Picked up</a></div>
     <a class="btnlink" href="#/orders" style="background:var(--ck);color:#fff;border-color:var(--ck)">Special orders or parts</a>
-    <a class="btnlink" href="#/checkin" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in</a></div>${body}`);
+    <a class="btnlink" href="#/checkin" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in</a></div>
+    ${closed ? '' : `<label class="boardfind">Search the board: name, phone, tag, machine, serial, problem, mechanic or PO<input id="boardq" type="search" autocomplete="off" placeholder="Type what you're looking for" value="${esc(app.cache.boardQ || '')}"></label><p id="boardqn" class="hint"></p>`}
+    ${body}`);
+  if (!closed) boardFilter();
 }
+// Filter the board as they type (cards that don't match are hidden)
+function boardFilter() {
+  const box = $('#boardq'); if (!box) return;
+  const words = (app.cache.boardQ = box.value).toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0, all = 0;
+  document.querySelectorAll('.board .card[data-find]').forEach(c => { all++; const hit = words.every(w => c.dataset.find.includes(w)); c.hidden = !hit; if (hit) shown++; });
+  $('#boardqn').textContent = words.length ? `${shown} of ${all} machine${all === 1 ? '' : 's'} match.` : '';
+}
+document.addEventListener('input', e => { if (e.target.id === 'boardq') boardFilter(); });
 
 // ---------- One repair ----------
 
@@ -578,12 +596,16 @@ async function pageRepair(id) {
         </form>
         <div class="panel" style="margin-top:16px"><h3>Parts and labor</h3><div id="timerbox"></div>
           ${w.lines.length ? `<div class="scroll"><table class="wtbl"><thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Price</th><th>Warranty</th><th></th></tr></thead><tbody>
-            ${w.lines.map(l => `<tr><td>${l.kind === 'labor' ? 'Labor: ' : ''}${l.part_no ? `<span class="mono">${esc(l.part_no)}</span> ` : ''}${esc(l.description)}</td>
-              <td class="n">${l.qty}</td><td class="n">${money(l.price)}</td>
+            ${w.lines.map(l => `<tr><td>${l.kind === 'labor' ? 'Labor: ' : ''}${l.part_no ? `<span class="mono">${esc(l.part_no)}</span> ` : ''}${esc(l.description)}
+                ${l.kind === 'labor' && l.clock_hours != null ? `<br><small class="${Number(l.clock_hours) !== Number(l.qty) ? 'billdiff' : 'mut'}">Billed <b>${l.qty} h</b> · actual <b>${l.clock_hours} h</b> on the clock</small>` : ''}</td>
+              <td class="n">${l.kind === 'labor' && ['counter', 'manager', 'owner'].includes(app.me.role) && open ? `<input class="qty" inputmode="decimal" value="${l.qty}" data-act-change="billedhrs" data-id="${l.id}" aria-label="Billed hours" title="Billed hours">` : l.qty}</td><td class="n">${money(l.price)}</td>
               <td><label class="chk"><input type="checkbox" data-act="linewar" data-id="${l.id}" ${l.warranty ? 'checked' : ''}> Covered</label></td>
               <td>${l.from_timer && !isMgr() ? '<small class="mut">⏱ from timer</small>' : `<button class="sm" data-act="linedel" data-id="${l.id}" aria-label="Remove">Remove</button>`}</td></tr>`).join('')}
             </tbody></table></div>
             <p>Total ${money(partsTotal)}${partsTotal !== custTotal ? ` · customer pays ${money(custTotal)} · warranty ${money(partsTotal - custTotal)}` : ''}</p>` : '<p class="empty">Nothing added yet.</p>'}
+          ${w.clock && w.clock.length ? `<div class="clocksum"><b>Mechanic time.</b> Actual on the clock: ${w.clock.map(x => `${esc(x.name)} <b>${x.hours ?? 0} h</b>${x.running ? ' (running)' : ''}`).join(' · ')}
+            · total <b>${Math.round(w.clock.reduce((t, x) => t + (x.hours || 0), 0) * 10) / 10} h</b>. Billed: <b>${Math.round(w.lines.filter(l => l.kind === 'labor').reduce((t, l) => t + Number(l.qty), 0) * 100) / 100} h</b>.
+            ${['counter', 'manager', 'owner'].includes(app.me.role) ? '<br><small>To bill a different amount than the clock (flat rate), change the hours on the labor line. The clock time stays as it ran.</small>' : ''}</div>` : ''}
           ${open ? '<div id="mpbox" class="mpbox"></div>' : ''}
           <form data-form="line" style="margin-top:10px">
             <div class="row"><label>Type<select name="kind"><option value="part">Part</option><option value="labor">Labor (hours)</option><option value="service">Service</option></select></label>
@@ -1504,6 +1526,7 @@ document.addEventListener('change', async e => {
   if (t === 'mxpower') e.target.closest('.mx').querySelector('.mxbatt').hidden = !['battery', 'electric'].includes(e.target.value);
   if (t === 'tagcheck') checkTagBox();
   if (t === 'pickupsel') $('#pickupnote').hidden = !e.target.value;
+  if (t === 'billedhrs') { try { await POST(`/lines/${e.target.dataset.id}/billed`, { qty: e.target.value }); toast('Billed hours saved'); refresh(); } catch (er) { oops(er); refresh(); } }
   if (t === 'agdoc') {
     const file = e.target.files[0];
     if (!file) return;

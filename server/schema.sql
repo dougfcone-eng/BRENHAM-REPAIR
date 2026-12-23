@@ -716,3 +716,12 @@ ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS pickup_note text NOT NULL DEFAU
 ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS estimate_first boolean NOT NULL DEFAULT false;
 ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS salesperson_id integer REFERENCES staff(id) ON DELETE SET NULL;
 UPDATE work_orders SET salesperson_id = created_by WHERE salesperson_id IS NULL AND created_by IS NOT NULL;
+
+-- One invoice for several repairs: every repair on a sale, and which repair each line came from
+CREATE TABLE IF NOT EXISTS sale_wos (
+  sale_id integer NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+  wo_id   integer NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+  PRIMARY KEY (sale_id, wo_id)
+);
+ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS wo_id integer REFERENCES work_orders(id) ON DELETE SET NULL;
+INSERT INTO sale_wos(sale_id, wo_id) SELECT id, wo_id FROM sales WHERE wo_id IS NOT NULL ON CONFLICT DO NOTHING;

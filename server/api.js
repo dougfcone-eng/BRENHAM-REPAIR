@@ -517,7 +517,11 @@ r.get('/work-orders/:id', wrap(async (req, res) => {
   const id = Number(req.params.id);
   const w = await db.one(`SELECT ${WO_COLS} ${WO_FROM} WHERE w.id = $1`, [id]);
   if (!w) throw new Bad('Repair not found.', 404);
-  w.lines = await db.all('SELECT l.*, EXISTS (SELECT 1 FROM labor_timers x WHERE x.line_id = l.id) AS from_timer FROM wo_lines l WHERE l.wo_id = $1 ORDER BY l.id', [id]);
+  w.lines = await db.all(`SELECT l.*, EXISTS (SELECT 1 FROM labor_timers x WHERE x.line_id = l.id) AS from_timer,
+      (SELECT sum(x.hours)::float FROM labor_timers x WHERE x.line_id = l.id) AS clock_hours FROM wo_lines l WHERE l.wo_id = $1 ORDER BY l.id`, [id]);
+  // Actual time on the clock, per mechanic (billed time is the labor lines)
+  w.clock = await db.all(`SELECT s.name, sum(x.hours)::float AS hours, bool_or(x.stopped_at IS NULL) AS running FROM labor_timers x JOIN staff s ON s.id = x.staff_id
+    WHERE x.wo_id = $1 GROUP BY s.name ORDER BY s.name`, [id]);
   w.events = await db.all(
     `SELECT e.*, s.name AS staff_name FROM wo_events e LEFT JOIN staff s ON s.id = e.staff_id
      WHERE e.wo_id = $1 ORDER BY e.created_at DESC, e.id DESC`, [id]);
@@ -757,6 +761,19 @@ r.patch('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {
     [Number(req.params.id), b.warranty === undefined ? null : !!b.warranty, numOrNull(b.qty), numOrNull(b.price)]);
   if (!l) throw new Bad('Not found.', 404);
   res.json(l);
+}));
+
+// Billed hours on a labor line can differ from the time on the clock (flat rate). Counter and managers set it; the clock time stays as it ran.
+r.post('/lines/:id/billed', wrap(async (req, res) => {
+  if (!['counter', 'manager', 'owner'].includes(req.staff.role)) throw new Bad('Ask the counter or a manager to change the billed hours.', 403);
+  const l = await db.one("SELECT l.*, w.number FROM wo_lines l JOIN work_orders w ON w.id = l.wo_id WHERE l.id=$1 AND l.kind='labor'", [Number(req.params.id)]);
+  if (!l) throw new Bad('Labor line not found.', 404);
+  const h = Number((req.body || {}).qty);
+  if (!(h >= 0 && h <= 200)) throw new Bad('Type the hours to bill, like 1.5.');
+  await db.q('UPDATE wo_lines SET qty=$2 WHERE id=$1', [l.id, Math.round(h * 100) / 100]);
+  await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)", [l.wo_id, req.staff.id, `Billed hours on "${l.description}": ${Number(l.qty)} → ${h}`]);
+  await log(req.staff.id, 'labor_billed', `#${l.number} ${l.description}: ${Number(l.qty)} → ${h} h`);
+  res.json({ ok: true });
 }));
 
 r.delete('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {

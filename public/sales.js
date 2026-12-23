@@ -133,7 +133,7 @@ function renderSale(s, payWith) {
       const wantPrint = !s.customer_id || s.rcpt_print, wantSend = !s.customer_id || s.rcpt_text || s.rcpt_email;
       const doc = s.payments.some(p => p.method === 'account') ? 'invoice' : 'receipt';
       const how = s.customer_id ? [s.rcpt_print && 'print', s.rcpt_text && 'text', s.rcpt_email && 'email'].filter(Boolean) : [];
-      return `<div class="warn c-g" style="font-size:18px"><b>Paid in full.</b> ${fmtWhen(s.paid_at)}${s.wo_id ? ` · Repair tag ${s.wo_tag} is marked picked up.` : ''}
+      return `<div class="warn c-g" style="font-size:18px"><b>Paid in full.</b> ${fmtWhen(s.paid_at)}${s.repairs && s.repairs.length > 1 ? ` · Repairs ${s.repairs.map(r => 'tag ' + esc(r.tag_label)).join(', ')} are marked picked up.` : s.wo_id ? ` · Repair tag ${s.wo_tag} is marked picked up.` : ''}
       ${how.length ? `<br>${esc(s.customer_name)} wants their ${doc}: <b>${how.map(h => ({ print: 'printed', text: 'by text', email: 'by email' })[h]).join(' and ')}</b>${s.rcpt_email && s.customer_email ? ` (${esc(s.customer_email)})` : ''}` : ''}
       <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="${wantPrint ? 'pri' : ''}" data-act="printreceipt">Print ${doc}</button><button class="${wantSend ? 'pri' : ''}" data-act="sendreceipt">${s.rcpt_text && !s.rcpt_email ? 'Text' : s.rcpt_email && !s.rcpt_text ? 'Email' : 'Email or text'} ${doc}</button><button data-act="newsale">+ New sale</button></div></div>`;
     })() : ''}
@@ -280,7 +280,7 @@ function receiptHtml(s) {
   return `<div class="pr"><img class="plogo" src="/img/logo.jpg" alt=""><p class="pc">${esc(S.address)}<br>${esc(S.phone)}</p>
     <h2>${s.status === 'void' ? 'VOID · ' : ''}Sale ${saleNo(s)}</h2><p>${fmtWhen(s.paid_at || s.created_at)}${s.created_by_name ? ' · ' + esc(s.created_by_name) : ''}</p>
     ${s.customer_id ? `<p><b>${esc(s.customer_name)}</b>${s.customer_company ? '<br>' + esc(s.customer_company) : ''}<br>${esc(fmtPhone(s.customer_phone))}</p>` : ''}
-    ${s.wo_id ? `<p>Repair tag ${s.wo_tag} (repair #${s.wo_number})</p>` : ''}
+    ${s.repairs && s.repairs.length > 1 ? `<p>Repairs: ${s.repairs.map(r => `tag ${esc(r.tag_label)} (#${r.number})`).join(', ')}</p>` : s.wo_id ? `<p>Repair tag ${s.wo_tag} (repair #${s.wo_number})</p>` : ''}
     <table>${s.lines.map(l => `<tr><td>${l.qty !== 1 ? l.qty + ' × ' : ''}${esc(l.description)}${l.part_no ? ' ' + esc(l.part_no) : ''}${l.serial ? '<br>Serial ' + esc(l.serial) : ''}</td><td class="n">${money(l.qty * l.price)}</td></tr>`).join('')}
       <tr class="tt"><td>Subtotal</td><td class="n">${money(s.subtotal)}</td></tr>
       <tr><td>${s.tax_mode === 'tax' ? `Sales tax ${Number(s.tax_rate)}%` : s.tax_mode === 'ag' ? `No tax: Ag/Timber ${esc(s.ag_number)}` : `No tax: ${esc(s.exempt_note)}`}</td><td class="n">${money(s.tax)}</td></tr>
@@ -539,6 +539,15 @@ Object.assign(ACT, {
     try { const n = await POST(`/sales/${s.id}/convert`); toast(`Invoice S-${n.number} ready to pay`); location.hash = '#/sale/' + n.id; } catch (e) { oops(e); }
   },
   quoterenew: () => saveSale(() => POST(`/sales/${app.cache.sale.id}/renew`)),
+  combineall: (d, el) => { document.querySelectorAll('.combinewo').forEach(x => { x.checked = el.checked; }); },
+  combinego: async () => {
+    const ids = [...document.querySelectorAll('.combinewo:checked')].map(x => Number(x.value));
+    if (!ids.length) return toast('Tick the repairs going home today.');
+    try {
+      const s = ids.length === 1 ? await POST(`/work-orders/${ids[0]}/checkout`) : await POST('/work-orders/checkout-many', { ids });
+      location.hash = '#/sale/' + s.id;
+    } catch (e) { oops(e); }
+  },
   checkout: async () => {
     const w = app.cache.wo;
     try { const s = await POST(`/work-orders/${w.id}/checkout`); location.hash = '#/sale/' + s.id; } catch (e) { oops(e); }

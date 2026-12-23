@@ -68,38 +68,48 @@ function drawReceipt(doc, s, shop, signature) {
     }
     const line = l => `${l.qty !== 1 ? l.qty + ' × ' : ''}${l.description}${l.part_no ? '  ' + l.part_no : ''}${l.serial ? '\nSerial ' + l.serial : ''}${l.qty !== 1 ? `\n${money(l.price)} each` : ''}`;
     const heading = t => { doc.moveDown(0.5); if (doc.y > 690) doc.addPage(); doc.font('Helvetica-Bold').fontSize(12).fillColor('#3b2412').text(t, 54); doc.fillColor('black').moveDown(0.2); };
-    const w = s.repair;
-    if (w) {
-      heading(`Repair #${w.number} · tag ${s.wo_tag}`);
-      const kv = (k, v) => { if (!v) return; doc.font('Helvetica-Bold').fontSize(10.5).text(k + ': ', 54, doc.y, { continued: true, width: 504 }).font('Helvetica').text(String(v)); };
-      kv('Machine', [w.unit_brand && !String(w.unit_text).includes(w.unit_brand) ? w.unit_brand : '', w.unit_text].filter(Boolean).join(' '));
-      kv('Serial number', w.serial);
-      kv('Bar', w.bar_size || w.bar_serial ? [w.bar_size && w.bar_size + ' in', w.bar_pitch && w.bar_pitch.replace('LP', ' low profile') + ' pitch', w.bar_gauge && w.bar_gauge + ' gauge', w.bar_serial && 'serial ' + w.bar_serial].filter(Boolean).join(', ') : '');
-      kv('Battery serial numbers', (w.battery_serials || '').split('\n').filter(Boolean).join(', '));
-      kv('Hour meter', w.hours);
-      kv('Checked in', fmtWhen(w.created_at));
-      kv('Technician', w.tech_name);
-      kv('Customer said', w.problem);
-      kv('Work done', w.work_done);
-      doc.moveDown(0.3);
-    }
-    if (w) {
-      // Group the charges so the customer sees the work and the parts installed
-      const labor = s.lines.filter(l => ['labor', 'service'].includes(l.kind));
-      const parts = s.lines.filter(l => ['part', 'accessory', 'equipment'].includes(l.kind));
-      const other = s.lines.filter(l => !labor.includes(l) && !parts.includes(l));
-      if (labor.length) { heading('Labor and service'); for (const l of labor) row(doc, line(l), money(l.qty * l.price)); }
-      if (parts.length) { heading('Parts installed'); for (const l of parts) row(doc, line(l), money(l.qty * l.price)); }
-      if (other.length) { heading('Other'); for (const l of other) row(doc, line(l), money(l.qty * l.price)); }
-      if (s.warranty_lines && s.warranty_lines.length) {
-        heading('Warranty work: no charge to you');
-        const brands = [...new Set((s.warranty_claims || []).map(k => k.brand).filter(Boolean))];
-        doc.font('Helvetica-Oblique').fontSize(10).text(`Covered under the ${brands.length ? brands.join(' / ') + ' ' : 'manufacturer\'s '}warranty.`, 54).moveDown(0.2);
-        for (const l of s.warranty_lines) {
-          const kind = l.kind === 'labor' ? 'Labor: ' : l.kind === 'service' ? 'Service: ' : 'Part: ';
-          row(doc, `${l.qty !== 1 ? l.qty + ' × ' : ''}${kind}${l.description || (l.kind === 'labor' ? 'Labor' : '')}${l.part_no ? '  ' + l.part_no : ''}`, 'Warranty');
+    // One repair, or several checked out together: each repair's report, then its charges
+    const reps = s.repairs && s.repairs.length ? s.repairs : s.repair ? [{ ...s.repair, tag_label: s.wo_tag, warranty_lines: s.warranty_lines, warranty_claims: s.warranty_claims }] : [];
+    const many = reps.length > 1;
+    const charges = (lines, title) => {
+      const labor = lines.filter(l => ['labor', 'service'].includes(l.kind));
+      const parts = lines.filter(l => ['part', 'accessory', 'equipment'].includes(l.kind));
+      const other = lines.filter(l => !labor.includes(l) && !parts.includes(l));
+      if (labor.length) { heading(`${title}Labor and service`); for (const l of labor) row(doc, line(l), money(l.qty * l.price)); }
+      if (parts.length) { heading(`${title}Parts installed`); for (const l of parts) row(doc, line(l), money(l.qty * l.price)); }
+      if (other.length) { heading(`${title}Other`); for (const l of other) row(doc, line(l), money(l.qty * l.price)); }
+    };
+    if (reps.length) {
+      if (many) { doc.font('Helvetica-Bold').fontSize(11).text(`${reps.length} repairs on this invoice: ${reps.map(r => `#${r.number} (tag ${r.tag_label})`).join(', ')}`, 54); doc.moveDown(0.3); }
+      for (const w of reps) {
+        heading(`Repair #${w.number} · tag ${w.tag_label}`);
+        const kv = (k, v) => { if (!v) return; doc.font('Helvetica-Bold').fontSize(10.5).text(k + ': ', 54, doc.y, { continued: true, width: 504 }).font('Helvetica').text(String(v)); };
+        kv('Machine', [w.unit_brand && !String(w.unit_text).includes(w.unit_brand) ? w.unit_brand : '', w.unit_text].filter(Boolean).join(' '));
+        kv('Serial number', w.serial);
+        kv('Bar', w.bar_size || w.bar_serial ? [w.bar_size && w.bar_size + ' in', w.bar_pitch && w.bar_pitch.replace('LP', ' low profile') + ' pitch', w.bar_gauge && w.bar_gauge + ' gauge', w.bar_serial && 'serial ' + w.bar_serial].filter(Boolean).join(', ') : '');
+        kv('Battery serial numbers', (w.battery_serials || '').split('\n').filter(Boolean).join(', '));
+        kv('Hour meter', w.hours);
+        kv('Checked in', fmtWhen(w.created_at));
+        kv('PO number', w.po_number);
+        kv('Mechanic', w.tech_name);
+        kv('Salesperson', w.salesperson_name);
+        kv('Customer said', w.problem);
+        kv('Work done', w.work_done);
+        doc.moveDown(0.3);
+        const mine = many ? s.lines.filter(l => l.wo_id === w.id) : s.lines;
+        charges(mine, many ? `Tag ${w.tag_label}: ` : '');
+        if (many && mine.length) row(doc, `Repair #${w.number} total`, money(mine.reduce((t, l) => t + l.qty * l.price, 0)), { bold: true, line: true });
+        if (w.warranty_lines && w.warranty_lines.length) {
+          heading(`${many ? `Tag ${w.tag_label}: ` : ''}Warranty work: no charge to you`);
+          const brands = [...new Set((w.warranty_claims || []).map(k => k.brand).filter(Boolean))];
+          doc.font('Helvetica-Oblique').fontSize(10).text(`Covered under the ${brands.length ? brands.join(' / ') + ' ' : 'manufacturer\'s '}warranty.`, 54).moveDown(0.2);
+          for (const l of w.warranty_lines) {
+            const kind = l.kind === 'labor' ? 'Labor: ' : l.kind === 'service' ? 'Service: ' : 'Part: ';
+            row(doc, `${l.qty !== 1 ? l.qty + ' × ' : ''}${kind}${l.description || (l.kind === 'labor' ? 'Labor' : '')}${l.part_no ? '  ' + l.part_no : ''}`, 'Warranty');
+          }
         }
       }
+      if (many) { const rest = s.lines.filter(l => !reps.some(w => w.id === l.wo_id)); if (rest.length) charges(rest, 'Also on this invoice: '); }
     } else {
       row(doc, 'Item', 'Amount', { bold: true });
       for (const l of s.lines) row(doc, line(l), money(l.qty * l.price));

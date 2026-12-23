@@ -127,12 +127,22 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     s.balance = cents(s.total - s.paid);
     // A repair's details print on its invoice, warranty work included (no prices)
     if (s.wo_id) {
+      // Every repair on this invoice (one, or several checked out together)
+      s.repairs = await q(`SELECT w.id, w.number, CASE WHEN w.tag_prefix = '' THEN w.tag::text ELSE w.tag_prefix || '-' || w.tag::text END AS tag_label,
+          w.unit_text, w.serial, w.power, w.bar_size, w.bar_serial, w.bar_pitch, w.bar_gauge, w.battery_serials, w.hours, w.use_type, w.problem, w.work_done, w.created_at, w.po_number,
+          t.name AS tech_name, (SELECT x.name FROM staff x WHERE x.id = w.salesperson_id) AS salesperson_name, u.brand AS unit_brand, u.model AS unit_model
+        FROM work_orders w LEFT JOIN staff t ON t.id = w.tech_id LEFT JOIN units u ON u.id = w.unit_id
+        WHERE w.id = $1 OR w.id IN (SELECT wo_id FROM sale_wos WHERE sale_id = $2) ORDER BY w.id = $1 DESC, w.number`, [s.wo_id, id]);
+      for (const r of s.repairs) {
+        r.warranty_lines = await q('SELECT kind, part_no, description, qty FROM wo_lines WHERE wo_id=$1 AND warranty ORDER BY id', [r.id]);
+        r.warranty_claims = await q('SELECT number, brand, status FROM warranty_claims WHERE wo_id=$1 ORDER BY id', [r.id]);
+      }
       const [w] = await q(`SELECT w.number, w.unit_text, w.serial, w.power, w.bar_size, w.bar_serial, w.bar_pitch, w.bar_gauge, w.battery_serials, w.hours, w.use_type, w.problem, w.work_done, w.labor_hours, w.created_at, w.closed_at,
           t.name AS tech_name, u.brand AS unit_brand, u.model AS unit_model
         FROM work_orders w LEFT JOIN staff t ON t.id = w.tech_id LEFT JOIN units u ON u.id = w.unit_id WHERE w.id=$1`, [s.wo_id]);
       s.repair = w || null;
-      s.warranty_lines = await q('SELECT kind, part_no, description, qty FROM wo_lines WHERE wo_id=$1 AND warranty ORDER BY id', [s.wo_id]);
-      s.warranty_claims = await q('SELECT number, brand, status FROM warranty_claims WHERE wo_id=$1 ORDER BY id', [s.wo_id]);
+      s.warranty_lines = s.repairs.flatMap(r => r.warranty_lines);
+      s.warranty_claims = s.repairs.flatMap(r => r.warranty_claims);
     }
     s.ag_status = agStatus(s.customer_ag_number, s.customer_ag_expires);
     return s;
@@ -230,22 +240,53 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     const id = Number(req.params.id);
     const w = await db.one('SELECT * FROM work_orders WHERE id=$1', [id]);
     if (!w) throw new Bad('Repair not found.', 404);
-    const existing = await db.one("SELECT id, number FROM sales WHERE wo_id=$1 AND status='open'", [id]);
+    const existing = await db.one("SELECT s.id, s.number FROM sales s WHERE s.status='open' AND (s.wo_id=$1 OR s.id IN (SELECT sale_id FROM sale_wos WHERE wo_id=$1)) LIMIT 1", [id]);
     if (existing) return res.json(existing);
     const rate = Number(await setting('sales_tax_rate', 8.25));
     const out = await db.tx(async c => {
       const s = (await c.query('INSERT INTO sales(customer_id, wo_id, tax_rate, created_by) VALUES ($1,$2,$3,$4) RETURNING id, number',
         [w.customer_id, id, rate, req.staff.id])).rows[0];
-      const lines = (await c.query('SELECT * FROM wo_lines WHERE wo_id=$1 AND NOT warranty ORDER BY id', [id])).rows;
-      for (const l of lines) {
-        await c.query(`INSERT INTO sale_lines(sale_id, kind, part_no, description, qty, list_price, price, taxable)
-          VALUES ($1,$2,$3,$4,$5,$6,$6,true)`, [s.id, l.kind, l.part_no, l.description || (l.kind === 'labor' ? 'Labor' : ''), l.qty, l.price]);
-      }
+      await addRepairLines(c, s.id, id);
       await recalc(c, s.id);
       await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)",
         [id, req.staff.id, `Checkout started: sale S-${s.number}`]);
       return s;
     });
+    res.json(out);
+  }));
+
+  async function addRepairLines(c, saleId, woId) {
+    await c.query('INSERT INTO sale_wos(sale_id, wo_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [saleId, woId]);
+    const lines = (await c.query('SELECT * FROM wo_lines WHERE wo_id=$1 AND NOT warranty ORDER BY id', [woId])).rows;
+    for (const l of lines) {
+      await c.query(`INSERT INTO sale_lines(sale_id, kind, part_no, description, qty, list_price, price, taxable, wo_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$6,true,$7)`, [saleId, l.kind, l.part_no, l.description || (l.kind === 'labor' ? 'Labor' : ''), l.qty, l.price, woId]);
+    }
+  }
+  // Several repairs for one customer on one invoice: all the totals, and each repair's report
+  r.post('/work-orders/checkout-many', counter, wrap(async (req, res) => {
+    const ids = [...new Set(((req.body || {}).ids || []).map(Number).filter(Boolean))];
+    if (ids.length < 2) throw new Bad('Pick two or more repairs to put on one invoice.');
+    const wos = await db.all('SELECT * FROM work_orders WHERE id = ANY($1::int[]) ORDER BY number', [ids]);
+    if (wos.length !== ids.length) throw new Bad('A repair was not found. Tap Refresh and try again.');
+    if (new Set(wos.map(w => w.customer_id)).size > 1) throw new Bad('All the repairs must be for the same customer.');
+    const closed = wos.find(w => ['picked_up', 'cancelled'].includes(w.status));
+    if (closed) throw new Bad(`Repair #${closed.number} is already closed.`);
+    const busy = await db.one(`SELECT s.number, w.number AS wo FROM sale_wos x JOIN sales s ON s.id = x.sale_id JOIN work_orders w ON w.id = x.wo_id
+      WHERE x.wo_id = ANY($1::int[]) AND s.status = 'open' LIMIT 1`, [ids]);
+    if (busy) throw new Bad(`Repair #${busy.wo} is already on unfinished sale S-${busy.number}. Finish or void that sale first.`);
+    const rate = Number(await setting('sales_tax_rate', 8.25));
+    const out = await db.tx(async c => {
+      const s = (await c.query('INSERT INTO sales(customer_id, wo_id, tax_rate, created_by) VALUES ($1,$2,$3,$4) RETURNING id, number',
+        [wos[0].customer_id, wos[0].id, rate, req.staff.id])).rows[0];
+      for (const w of wos) {
+        await addRepairLines(c, s.id, w.id);
+        await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'note',$3)", [w.id, req.staff.id, `Checkout started: sale S-${s.number} (with ${wos.length - 1} other repair${wos.length === 2 ? '' : 's'})`]);
+      }
+      await recalc(c, s.id);
+      return s;
+    });
+    await log(req.staff.id, 'wo_checkout_many', `S-${out.number}: repairs ${wos.map(w => '#' + w.number).join(', ')}`);
     res.json(out);
   }));
 
@@ -395,12 +436,13 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     for (const o of so) await c.query("INSERT INTO special_order_events(order_id, staff_id, text) VALUES ($1,$2,$3)", [o.id, staffId, `Paid on sale S-${s.number} and picked up`]);
     await c.query(`UPDATE items i SET on_hand = i.on_hand - x.qty, updated_at = now()
       FROM (SELECT item_id, sum(qty) AS qty FROM sale_lines WHERE sale_id=$1 AND item_id IS NOT NULL GROUP BY item_id) x WHERE i.id = x.item_id`, [id]);
-    if (s.wo_id) {
-      const w = (await c.query("SELECT status, CASE WHEN tag_prefix = '' THEN tag::text ELSE tag_prefix || '-' || tag::text END AS tag FROM work_orders WHERE id=$1", [s.wo_id])).rows[0];
+    const woIds = s.wo_id ? [...new Set([s.wo_id, ...(await c.query('SELECT wo_id FROM sale_wos WHERE sale_id=$1', [id])).rows.map(x => x.wo_id)])] : [];
+    for (const woId of woIds) {
+      const w = (await c.query("SELECT status, CASE WHEN tag_prefix = '' THEN tag::text ELSE tag_prefix || '-' || tag::text END AS tag FROM work_orders WHERE id=$1", [woId])).rows[0];
       if (w && !['picked_up', 'cancelled'].includes(w.status)) {
-        await c.query("UPDATE work_orders SET status='picked_up', closed_at=now(), updated_at=now() WHERE id=$1", [s.wo_id]);
+        await c.query("UPDATE work_orders SET status='picked_up', closed_at=now(), updated_at=now() WHERE id=$1", [woId]);
         await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",
-          [s.wo_id, staffId, `Paid on sale S-${s.number} and picked up (tag ${w.tag} is free again)`]);
+          [woId, staffId, `Paid on sale S-${s.number} and picked up (tag ${w.tag} is free again)`]);
       }
     }
     return true;

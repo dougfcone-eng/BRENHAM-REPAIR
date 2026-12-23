@@ -313,3 +313,5 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .req{font-weight:400;color:var(--cr);font-size:13px}
 .cardflags{display:flex;gap:4px;flex-wrap:wrap}.flag{display:inline-block;padding:1px 8px;border-radius:999px;font-weight:700;background:var(--ct);color:var(--c);border:1px solid var(--c)}
 .sigcanvas{width:100%;max-width:700px;aspect-ratio:700/220;background:#fff;border:2px dashed var(--mut);border-radius:10px;touch-action:none;display:block;margin:8px 0}.donepop .choicebox{max-width:760px}
+.billdiff{color:var(--co,#b35c00)}.clocksum{margin:10px 0;padding:10px 12px;border-radius:10px;background:#eef4fb;border:1px solid #9fc3e6}
+.boardfind{display:block;margin:6px 0 2px;max-width:640px}.board .card[hidden]{display:none}
