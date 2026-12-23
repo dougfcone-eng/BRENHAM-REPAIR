@@ -68,6 +68,19 @@ r.get('/me', (req, res) => res.json(req.staff || null));
 // Everything below needs a signed-in person.
 r.use(auth.requireRole('tech'));
 
+// ---------- My own screen setup (everyone, for themselves only) ----------
+const cleanCols = v => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([k]) => /^[a-z_]{1,40}$/.test(k)).slice(0, 40)
+  .map(([k, l]) => [k, (Array.isArray(l) ? l : []).slice(0, 60).filter(x => x && /^[a-z_]{1,30}$/.test(x.k)).map(x => ({ k: x.k, on: !!x.on }))]));
+r.get('/my-prefs', wrap(async (req, res) => {
+  const p = await db.one('SELECT value FROM staff_prefs WHERE staff_id=$1', [req.staff.id]);
+  res.json(p ? p.value : {});
+}));
+r.put('/my-prefs', wrap(async (req, res) => {
+  const v = { sheet_columns: cleanCols((req.body || {}).sheet_columns) };
+  await db.q('INSERT INTO staff_prefs(staff_id, value) VALUES ($1,$2) ON CONFLICT (staff_id) DO UPDATE SET value = EXCLUDED.value', [req.staff.id, JSON.stringify(v)]);
+  res.json(v);
+}));
+
 // ---------- Staff (owner and manager) ----------
 
 r.get('/staff', auth.requireRole('manager'), wrap(async (_req, res) => {
@@ -784,7 +797,7 @@ r.get('/settings', wrap(async (_req, res) => {
   res.json(Object.fromEntries(rows.map(x => [x.key, x.value])));
 }));
 
-const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders', 'card_processor', 'statement_defaults', 'receipt_defaults', 'card_fee_percent', 'card_fee_over', 'used_labor_rate', 'shop_labor_rate', 'sheet_columns'];
+const SETTING_KEYS = ['shop', 'tags', 'warranty_sites', 'warranty_labor_rate', 'report_emails', 'idle_lock_minutes', 'sales_tax_rate', 'drawer_float', 'lenders', 'card_processor', 'statement_defaults', 'receipt_defaults', 'card_fee_percent', 'card_fee_over', 'used_labor_rate', 'shop_labor_rate'];
 r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
   const b = req.body || {};
   for (const key of Object.keys(b)) {
@@ -809,11 +822,6 @@ r.put('/settings', auth.requireRole('manager'), wrap(async (req, res) => {
     if (key === 'card_fee_percent') { v = Number(v); if (!(v >= 0 && v <= 4)) throw new Bad('Card fee must be between 0 and 4 percent.'); }
     if (key === 'card_fee_over') v = Math.max(0, Number(v) || 0);
     if (key === 'statement_defaults' || key === 'receipt_defaults') v = { print: !!(v && v.print), text: !!(v && v.text), email: !!(v && v.email) };
-    if (key === 'sheet_columns') {
-      // Column order and check marks for the sheets, set once for the whole shop: { rent_mowers: [{ k, on }], ... }
-      v = Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([k2]) => /^[a-z_]{1,40}$/.test(k2)).slice(0, 40)
-        .map(([k2, l]) => [k2, (Array.isArray(l) ? l : []).slice(0, 60).filter(x => x && /^[a-z_]{1,30}$/.test(x.k)).map(x => ({ k: x.k, on: !!x.on }))]));
-    }
     if (key === 'lenders') v = (Array.isArray(v) ? v : []).map(x => str(x, 80)).filter(Boolean);
     await db.q('INSERT INTO settings(key, value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify(v)]);
   }

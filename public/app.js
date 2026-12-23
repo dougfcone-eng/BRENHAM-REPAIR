@@ -157,7 +157,8 @@ async function doLogin() {
 }
 
 async function afterLogin() {
-  [app.settings, app.staff] = await Promise.all([GET('/settings'), isMgr() ? GET('/staff') : GET('/staff-list')]);
+  app.cache.colsOpen = null;
+  [app.settings, app.staff, app.prefs] = await Promise.all([GET('/settings'), isMgr() ? GET('/staff') : GET('/staff-list'), GET('/my-prefs').catch(() => ({}))]);
   startIdle();
   await loadMyTimer();
   if (app.me.role === 'tech' && (!location.hash || location.hash === '#/')) { location.hash = '#/mine'; return; }

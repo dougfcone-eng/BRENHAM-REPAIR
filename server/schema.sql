@@ -676,3 +676,9 @@ CREATE TABLE IF NOT EXISTS rental_waits (
   note        text NOT NULL DEFAULT '',
   created_at  timestamptz NOT NULL DEFAULT now()
 );
+
+-- Each person's own screen setup (which sheet columns they see, and in what order)
+CREATE TABLE IF NOT EXISTS staff_prefs (
+  staff_id integer PRIMARY KEY REFERENCES staff(id) ON DELETE CASCADE,
+  value    jsonb NOT NULL DEFAULT '{}'
+);

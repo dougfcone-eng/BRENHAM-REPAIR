@@ -25,9 +25,9 @@ const rentStatusCell = u => `<td class="rst ${RENT_ST[u.status][1]}"><b>${u.stat
 const rentRepair = u => (u.status === 'shop' && u.last_trip ? `${esc(app.cache.rent.labels.RETURN[u.last_trip.return_status] || '')}${u.last_trip.notes ? ': ' + esc(u.last_trip.notes) : ''}` : '');
 
 // Column setup: the gear on the left of a sheet opens a list of its columns to show, hide and reorder.
-// Saved once for the whole shop (a shop setting, so managers and the owner change it).
+// Saved for the person signed in, so it follows them to any device. Nobody else's columns change.
 function colsLoad(key, cols) {
-  const saved = (app.settings.sheet_columns || {})[key] || [];
+  const saved = ((app.prefs || {}).sheet_columns || {})[key] || [];
   const byK = Object.fromEntries(cols.map(c => [c.k, c]));
   const out = saved.filter(x => byK[x.k]).map(x => ({ k: x.k, on: !!x.on }));
   for (const c of cols) if (!out.some(x => x.k === c.k)) out.push({ k: c.k, on: !c.off }); // columns added later go at the end
@@ -38,21 +38,21 @@ function colsShown(key, cols) {
   const shown = colsLoad(key, cols).filter(x => x.on).map(x => byK[x.k]);
   return shown.length ? shown : cols.filter(c => !c.off);
 }
-const gearTh = key => !isMgr() ? '<th class="noprint gearth"></th>' : `<th class="noprint gearth"><button class="gear" data-act="colsopen" data-key="${key}" title="Choose and order the columns" aria-label="Choose and order the columns">⚙</button></th>`;
+const gearTh = key => `<th class="noprint gearth"><button class="gear" data-act="colsopen" data-key="${key}" title="Choose and order the columns" aria-label="Choose and order the columns">⚙</button></th>`;
 function colsPanel(key, cols) {
   if (app.cache.colsOpen !== key) return '';
   const byK = Object.fromEntries(cols.map(c => [c.k, c]));
   const list = colsLoad(key, cols);
   return `<div class="panel colspanel noprint"><h3 style="margin-top:0">Columns</h3>
-    <p class="hint" style="margin-top:0">Check the columns to show. Use the arrows to move a column left or right across the top. Saved for everyone in the shop.</p>
+    <p class="hint" style="margin-top:0">Check the columns to show. Use the arrows to move a column left or right across the top. Saved for you, on any device you sign in on. Nobody else's columns change.</p>
     ${list.map((x, i) => `<div class="colrow"><label class="chk"><input type="checkbox" data-act="colson" data-key="${key}" data-k="${x.k}" ${x.on ? 'checked' : ''}> ${esc(byK[x.k].label)}</label>
       <span><button class="sm" data-act="colsmove" data-key="${key}" data-k="${x.k}" data-d="-1" ${i ? '' : 'disabled'} aria-label="Move up">▲</button><button class="sm" data-act="colsmove" data-key="${key}" data-k="${x.k}" data-d="1" ${i < list.length - 1 ? '' : 'disabled'} aria-label="Move down">▼</button></span></div>`).join('')}
     <div class="acts" style="justify-content:flex-start"><button class="pri" data-act="colsopen" data-key="${key}">Done</button><button data-act="colsreset" data-key="${key}">Back to the spreadsheet's columns</button></div></div>`;
 }
 async function colsSave(key, list) {
-  const all = { ...(app.settings.sheet_columns || {}) };
+  const all = { ...((app.prefs || {}).sheet_columns || {}) };
   if (list) all[key] = list; else delete all[key];
-  try { app.settings = await PUT('/settings', { sheet_columns: all }); } catch (e) { oops(e); }
+  try { app.prefs = await PUT('/my-prefs', { sheet_columns: all }); } catch (e) { oops(e); }
   refresh();
 }
 // The panel's current list (in screen order) is read back from the page, so it holds every column
