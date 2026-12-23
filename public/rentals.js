@@ -32,6 +32,13 @@ const rentStatusCell = u => u.status === 'retired' ? `<td class="rst c-n"><b>Ret
       ${['available', 'reserved', 'out', 'shop'].map(k => `<option value="${k}" ${u.status === k ? 'selected' : ''}>${RENT_ST[k][0]}</option>`).join('')}</select></td>`;
 const rentRepairCell = u => `<td class="rst ${REP_C[u.repair_status] || ''}"><select class="rrepsel" data-id="${u.id}" aria-label="Repair status of ${esc(u.tag)}"><option value=""></option>
   ${Object.entries(app.cache.rent.labels.REPAIR).map(([k, v]) => `<option value="${k}" ${u.repair_status === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></td>`;
+const pickSel = (cls, id, field, map, cur, colors, blank) => `<select class="rpick ${colors[cur] || ''}" data-id="${id}" data-f="${field}" aria-label="${field}">${blank ? '<option value=""></option>' : ''}
+  ${Object.entries(map).map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+document.addEventListener('change', async e => {
+  const el = e.target;
+  if (!el.classList.contains('rpick')) return;
+  try { await POST(`/rental-trips/${el.dataset.id}/pick`, { [el.dataset.f]: el.value }); toast('Saved'); refresh(); } catch (er) { oops(er); refresh(); }
+});
 const chip = (text, cls) => (text ? `<span class="chip ${cls || ''}">${esc(text)}</span>` : '');
 // Changing Status: Out asks who has it and the hours; Available from Out asks the hours coming back, so the trip log stays right
 document.addEventListener('change', async e => {
@@ -196,7 +203,7 @@ async function pageRentals(which) {
     C('renter', "Renter's Name", u => `<td>${who(u)}</td>`),
     C('out', 'Date Out', u => `<td>${outDate(u)}</td>`),
     C('in', 'Date In', u => `<td>${u.status !== 'out' && u.last_trip?.in_on ? fmtDate(u.last_trip.in_on) : ''}</td>`),
-    C('billing', 'Billing Status', u => `<td>${u.status === 'out' ? chip(B[u.billing], BILL_C[u.billing]) : ''}</td>`),
+    C('billing', 'Billing Status', u => `<td class="rst">${u.status === 'out' && u.trip_id ? pickSel('', u.trip_id, 'billing', B, u.billing, BILL_C) : ''}</td>`),
     C('repair', 'Repair Status (if needed)', rentRepairCell),
     C('wait', 'WAIT LIST (1st available)', u => `<td>${esc(u.wait_names || '')}</td>`, { wait: 1 }),
     C('days', 'Days out', u => `<td class="n">${u.status === 'out' && u.out_on ? rentDays(u.out_on) : ''}</td>`, { off: true, n: 1 }),
@@ -208,7 +215,7 @@ async function pageRentals(which) {
     C('renter', "Renter's Name", u => `<td>${who(u)}</td>`),
     C('out', 'Date Out', u => `<td>${outDate(u)}</td>`),
     C('hours', 'Hours OUT', u => `<td class="n">${hr(u.status === 'out' ? u.hours_out : u.hours)}</td>`, { n: 1 }),
-    C('billing', 'Billing Status', u => `<td>${u.status === 'out' ? chip(B[u.billing], BILL_C[u.billing]) : ''}</td>`),
+    C('billing', 'Billing Status', u => `<td class="rst">${u.status === 'out' && u.trip_id ? pickSel('', u.trip_id, 'billing', B, u.billing, BILL_C) : ''}</td>`),
     C('repair', 'Repair Status (if needed)', rentRepairCell),
     C('wait', 'WAIT LIST (1st available)', u => `<td>${esc(u.wait_names || '')}</td>`, { wait: 1 }),
     C('model', 'Model #', u => `<td>${esc(u.model_no || '')}</td>`, { off: true }),
@@ -263,7 +270,7 @@ async function pageRental(id) {
   const hand = u.kind === 'handheld';
   const lcols = [
     L('name', 'NAME', t => `<td>${t.customer_id ? `<a href="#/customer/${t.customer_id}">${esc(t.customer_name || t.renter_name)}</a>` : esc(t.renter_name || '')}</td>`),
-    L('ret', `RETURN STATUS OF ${hand ? 'UNIT' : 'MOWER'}`, t => `<td>${t.open ? chip('Still out', 'c-b') : chip(RETURN[t.return_status], RET_C[t.return_status])}</td>`),
+    L('ret', `RETURN STATUS OF ${hand ? 'UNIT' : 'MOWER'}`, t => `<td class="rst">${t.open ? chip('Still out', 'c-b') : pickSel('', t.id, 'return_status', RETURN, t.return_status || '', RET_C, true)}</td>`),
     L('out', 'DATE OUT', t => `<td>${t.out_on ? fmtDate(t.out_on) : ''}</td>`),
     L('in', 'DATE IN', t => `<td>${t.in_on ? fmtDate(t.in_on) : ''}</td>`),
     L('hout', 'HOURS OUT', t => `<td class="n">${t.hours_out == null ? '' : hr(t.hours_out)}</td>`, { n: 1, off: hand }),
@@ -273,7 +280,7 @@ async function pageRental(id) {
     L('invoice', 'INVOICE NUMBER (IF NEEDED)', t => `<td>${esc(t.invoice_no || '')}</td>`),
     L('notes', 'Notes', t => `<td>${esc(t.notes || '')}</td>`),
     L('end_unit', 'Unit Model # & Serial # (listed at the end of term)', t => `<td>${esc(t.end_unit || '')}</td>`),
-    L('billing', 'Billing Status', t => `<td>${chip(BILLING[t.billing], BILL_C[t.billing])}</td>`, { off: true })
+    L('billing', 'Billing Status', t => `<td class="rst">${pickSel('', t.id, 'billing', BILLING, t.billing, BILL_C)}</td>`, { off: true })
   ];
   const lkey = hand ? 'rent_log_hand' : 'rent_log';
   const lshown = colsShown(lkey, lcols);

@@ -282,6 +282,25 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     res.json({ ok: true });
   }));
 
+  // Pulldowns anyone at the counter can change on a trip: Billing Status and Return Status (hours and dates stay manager-only)
+  r.post('/rental-trips/:id/pick', counter, wrap(async (req, res) => {
+    const b = req.body || {};
+    const t = await db.one('SELECT t.*, u.tag FROM rental_trips t JOIN rental_units u ON u.id = t.unit_id WHERE t.id=$1', [Number(req.params.id)]);
+    if (!t) throw new Bad('Trip not found.', 404);
+    if (b.billing !== undefined) {
+      if (!BILLING[b.billing]) throw new Bad('Pick Paid, Un-paid or No Charge.');
+      await db.q('UPDATE rental_trips SET billing=$2 WHERE id=$1', [t.id, b.billing]);
+      await log(req.staff.id, 'rental_billing', `${t.tag} ${t.renter_name}: ${BILLING[t.billing] || ''} → ${BILLING[b.billing]}`);
+    }
+    if (b.return_status !== undefined) {
+      if (t.open) throw new Bad('Check the unit in to set how it came back.');
+      if (b.return_status !== '' && !RETURN[b.return_status]) throw new Bad('Pick Good, Service Needed, Repair Needed or Other.');
+      await db.q('UPDATE rental_trips SET return_status=$2 WHERE id=$1', [t.id, b.return_status || null]);
+      await log(req.staff.id, 'rental_return', `${t.tag} ${t.renter_name}: ${RETURN[t.return_status] || 'blank'} → ${RETURN[b.return_status] || 'blank'}`);
+    }
+    res.json({ ok: true });
+  }));
+
   // Fix a trip (manager): wrong hours, date or renter
   r.patch('/rental-trips/:id', manager, wrap(async (req, res) => {
     const b = req.body || {};
