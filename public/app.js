@@ -468,7 +468,8 @@ function boardCard(w) {
     <span>${esc(w.unit_text)}${w.serial ? ' · ' + esc(w.serial) : ''}</span>
     <span class="pb">${esc(w.problem).slice(0, 90)}</span>
     <small>${d === 0 ? 'In today' : `In ${d} day${d === 1 ? '' : 's'}`}${w.tech_name ? ' · ' + esc(w.tech_name) : ''}${w.claim_count ? ' · Warranty' : ''}</small>
-    ${late ? `<small class="late">Promised ${fmtDate(w.promised_on)}</small>` : w.promised_on ? `<small>Promised ${fmtDate(w.promised_on)}</small>` : ''}</a>`;
+    ${late ? `<small class="late">Promised ${fmtDate(w.promised_on)}</small>` : w.promised_on ? `<small>Promised ${fmtDate(w.promised_on)}</small>` : ''}
+    ${w.estimate_first || w.pickup ? `<small class="cardflags">${w.estimate_first ? '<span class="flag c-o">Estimate first</span>' : ''}${w.pickup ? `<span class="flag c-b">${w.pickup === 'pickup' ? 'Pick up' : w.pickup === 'deliver' ? 'Deliver' : 'Pick up + deliver'}</span>` : ''}</small>` : ''}</a>`;
 }
 const boardHtml = (wos, cols = BOARD, orders) => `<div class="board">${cols.map(s => {
   const list = wos.filter(w => w.status === s);
@@ -566,6 +567,13 @@ async function pageRepair(id) {
             <label>Tag number<input name="tag" value="${esc(w.tag_label)}" maxlength="6" autocapitalize="characters" autocomplete="off"></label>
             <label>Estimate given ($)<input name="estimate" inputmode="decimal" value="${w.estimate ?? ''}"></label>
           </div>
+          <div class="row" style="margin-top:10px">
+            <label>Salesperson<select name="salesperson_id"><option value="">Nobody</option>${techs.map(s => `<option value="${s.id}" ${s.id === w.salesperson_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+            <label>Customer's PO number<input name="po_number" value="${esc(w.po_number || '')}" maxlength="60"></label>
+            <label>Pickup and delivery<select name="pickup">${[['', 'Customer brings it and picks it up'], ...Object.entries(PICKUP_TXT)].map(([k, v]) => `<option value="${k}" ${(w.pickup || '') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          </div>
+          <label>Pickup / delivery: where and when<input name="pickup_note" value="${esc(w.pickup_note || '')}" maxlength="300"></label>
+          <label class="chk"><input type="checkbox" name="estimate_first" ${w.estimate_first ? 'checked' : ''}> Customer wants an estimate before we do the work</label>
           <button class="pri">Save details</button>
         </form>
         <div class="panel" style="margin-top:16px"><h3>Parts and labor</h3><div id="timerbox"></div>
@@ -625,9 +633,11 @@ async function pageCheckin(customerId) {
       ${c ? `<fieldset><legend>2. Machine</legend>
         ${c.units.length ? `<label>Pick a machine on file<select name="unit_id" data-act-change="unitpick"><option value="">Not listed: type it below</option>
           ${c.units.map(u => `<option value="${u.id}">${esc([u.brand, u.model || u.description].filter(Boolean).join(' '))}${u.serial ? ' · ' + esc(u.serial) : ''}</option>`).join('')}</select></label>` : ''}
-        <div id="newunit"><div class="row" style="margin-top:10px"><label>Brand<input name="brand" list="brands" data-act-input="mpbrand"></label><label>Model or description<input name="unit_text" placeholder="e.g. Toro TimeCutter 50 in" data-act-input="mxguess"></label><label>Serial number<input name="serial" autocapitalize="characters"></label></div>
+        <div id="newunit"><div class="row" style="margin-top:10px"><label>Brand<input name="brand" list="brands" data-act-input="mpbrand"></label><label>Model or description<input name="unit_text" placeholder="e.g. Toro TimeCutter 50 in" data-act-input="mxguess"></label></div>
           <label class="chk"><input type="checkbox" name="save_unit" checked> Save this machine to the customer's file</label></div>
         <datalist id="brands">${BRANDS.map(b => `<option value="${b}">`).join('')}</datalist>
+        <div class="row" style="margin-top:10px"><label>Serial number <span class="req">(required, NA if none)</span><input name="serial" id="cserial" autocapitalize="characters" required placeholder="Serial number, or NA" data-act-input="serialcheck"></label></div>
+        <div id="serialmsg"></div>
         <h4 style="margin:14px 0 4px">Chainsaw bar, batteries and hours</h4>
         <div id="mxbox">${machineExtrasHtml({})}</div>
         <div id="mpbox" class="mpbox"></div>
@@ -641,7 +651,18 @@ async function pageCheckin(customerId) {
         <div class="row" style="margin-top:10px">
           <label>Technician<select name="tech_id"><option value="">Assign later</option>${techs.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></label>
           <label>Promised by<input type="date" name="promised_on" min="${today()}"></label></div>
+        <div class="row" style="margin-top:10px">
+          <label>Salesperson (wrote it up)<select name="salesperson_id">${techs.map(s => `<option value="${s.id}" ${s.id === app.me.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+          <label>Customer's PO number (if they gave one)<input name="po_number" maxlength="60" placeholder="PO"></label></div>
       </fieldset>
+      <fieldset><legend>4. Estimate, pickup and delivery</legend>
+        <div class="row" style="align-items:end"><label class="chk estchk"><input type="checkbox" name="estimate_first" data-act-change="estfirst"> Customer wants an estimate before we do the work</label>
+          <label>Estimate given ($)<input name="estimate" inputmode="decimal" placeholder="If you already know it"></label></div>
+        <div class="row" style="margin-top:10px"><label>Pickup and delivery<select name="pickup" data-act-change="pickupsel">
+            <option value="">Customer brings it and picks it up</option><option value="pickup">We pick it up</option><option value="deliver">We deliver it back</option><option value="both">We pick it up and deliver it back</option></select></label>
+          <label id="pickupnote" hidden>Where and when (address, gate code, best day)<input name="pickup_note" maxlength="300"></label></div>
+      </fieldset>
+      <div id="serialok" hidden><label class="chk c-r" style="padding:10px;border-radius:10px"><input type="checkbox" name="serial_ok"> I checked the serial number. Go ahead anyway./label></div>
       <p class="err" id="err"></p>
       <button class="pri" style="min-height:60px;font-size:19px">Check it in</button> <label class="chk" style="display:inline-flex"><input type="checkbox" name="print" > Print the repair ticket</label>` : ''}
     </form>`);
@@ -1168,13 +1189,17 @@ async function sendPdf(url, fileName, who) {
   document.body.appendChild(box);
 }
 
+const PICKUP_TXT = { pickup: 'We pick it up', deliver: 'We deliver it back', both: 'We pick it up and deliver it back' };
 function woTicket(w) {
   const S = app.settings.shop || {};
   return `<div class="pr"><img class="plogo" src="/img/logo.jpg" alt=""><p class="pc">${esc(S.address)}<br>${esc(S.phone)}</p>
     <p class="pc"><span class="bigtag">${esc(w.tag_label)}</span></p><h2>Repair #${w.number}</h2>
     <table><tr><td>Customer</td><td>${esc(w.customer_name)}</td></tr><tr><td>Phone</td><td>${esc(fmtPhone(w.customer_phone))}</td></tr>
     <tr><td>Machine</td><td>${esc(w.unit_text)}</td></tr>${w.serial ? `<tr><td>Serial</td><td>${esc(w.serial)}</td></tr>` : ''}
-    <tr><td>Checked in</td><td>${fmtWhen(w.created_at)}</td></tr>${w.promised_on ? `<tr><td>Promised</td><td>${fmtDate(w.promised_on)}</td></tr>` : ''}</table>
+    <tr><td>Checked in</td><td>${fmtWhen(w.created_at)}</td></tr>${w.promised_on ? `<tr><td>Promised</td><td>${fmtDate(w.promised_on)}</td></tr>` : ''}
+    ${w.po_number ? `<tr><td>PO</td><td>${esc(w.po_number)}</td></tr>` : ''}${w.pickup ? `<tr><td>Pickup / delivery</td><td>${esc(PICKUP_TXT[w.pickup])}${w.pickup_note ? ' · ' + esc(w.pickup_note) : ''}</td></tr>` : ''}
+    ${w.estimate_first ? `<tr><td>Estimate</td><td><b>Call with an estimate before doing the work</b>${w.estimate != null ? ' · ' + money(w.estimate) : ''}</td></tr>` : ''}
+    ${w.salesperson_name ? `<tr><td>Salesperson</td><td>${esc(w.salesperson_name)}</td></tr>` : ''}${w.tech_name ? `<tr><td>Mechanic</td><td>${esc(w.tech_name)}</td></tr>` : ''}</table>
     <h2>Problem</h2><p>${esc(w.problem)}</p><p class="pc" style="margin-top:12px">Hours: ${esc(S.hours)}</p></div>`;
 }
 
@@ -1289,7 +1314,7 @@ const FORM = {
   taglookup: f => { clearTimeout(searchT); findRepairs((f.q || '').trim(), true); },
   wo: async f => {
     const w = app.cache.wo;
-    try { await PATCH('/work-orders/' + w.id, f); toast('Saved'); refresh(); } catch (e) { oops(e); }
+    try { await PATCH('/work-orders/' + w.id, { ...f, estimate_first: !!f.estimate_first }); toast('Saved'); refresh(); } catch (e) { oops(e); }
   },
   line: async f => {
     try { await POST(`/work-orders/${app.cache.wo.id}/lines`, f); refresh(); } catch (e) { oops(e); }
@@ -1303,6 +1328,7 @@ const FORM = {
     try {
       const tag = tagFrom(f.tag, f.tag_y);
       if (!tag) { $('#err').textContent = 'Type the tag number from the paper tag.'; btn.disabled = false; $('[name=tag]').focus(); return; }
+      if (!String(f.serial || '').trim()) { $('#err').textContent = 'Type the serial number. If the machine has none, type NA.'; btn.disabled = false; $('#cserial').focus(); return; }
       const body = { ...f, customer_id: c.id, tag };
       delete body.tag_y;
       if (f.unit_id) { delete body.save_unit; }
@@ -1414,6 +1440,31 @@ document.addEventListener('input', e => {
   if (t === 'tagcheck') checkTagBox();
 });
 
+// Check the serial number as it's typed: on another customer's file, already on this customer, or on an open repair
+let serialT;
+function serialCheckBox() {
+  clearTimeout(serialT);
+  const box = $('#cserial'), out = $('#serialmsg'), c = app.cache.checkin && app.cache.checkin.c;
+  if (!box || !out || !c) return;
+  serialT = setTimeout(async () => {
+    const v = box.value.trim();
+    const okBox = $('#serialok');
+    if (!v || /^(n\/?a|none|no serial)$/i.test(v)) { out.innerHTML = v ? '<p class="hint" style="margin:4px 0">No serial number: it will show as NA.</p>' : ''; okBox.hidden = true; return; }
+    try {
+      const unitId = Number(($('[name=unit_id]') || {}).value) || '';
+      const r = await GET(`/serial-check?serial=${encodeURIComponent(v)}&customer_id=${c.id}&unit_id=${unitId}`);
+      if (box.value.trim() !== v) return;
+      const msgs = [
+        ...r.open.map(w => `<div class="warn c-r"><b>Already on open repair #${w.number}</b> (tag ${esc(w.tag_label)}, ${esc(w.customer_name)}). <a href="#/repair/${w.id}">Open it</a></div>`),
+        ...r.others.map(u => `<div class="warn c-r"><b>Owned by someone else:</b> this serial is on <a href="#/customer/${u.customer_id}">${esc(u.customer_name)}</a>'s file (${esc([u.brand, u.model || u.description].filter(Boolean).join(' '))}). If it was sold, move the machine to this customer from that file.</div>`),
+        ...r.mine.map(u => `<div class="warn c-y"><b>Already on this customer's file:</b> ${esc([u.brand, u.model || u.description].filter(Boolean).join(' '))}. Pick it from "Pick a machine on file" instead of adding it again.</div>`)];
+      out.innerHTML = msgs.join('') || '<p class="tagok" style="color:var(--ok);margin:4px 0">Serial number checked: not on any other file or open repair.</p>';
+      okBox.hidden = !(r.open.length || r.others.length);
+    } catch { out.innerHTML = ''; }
+  }, 350);
+}
+document.addEventListener('input', e => { if (e.target.id === 'cserial') serialCheckBox(); });
+
 // Is the tag in the check-in box free? Runs as they type and when Y- is tapped
 function checkTagBox() {
   clearTimeout(searchT);
@@ -1444,6 +1495,7 @@ document.addEventListener('change', async e => {
   if (t === 'unitpick') {
     $('#newunit').hidden = !!e.target.value;
     const u = (app.cache.checkin?.c?.units || []).find(x => x.id === Number(e.target.value));
+    if ($('#cserial')) { $('#cserial').value = u ? u.serial || '' : ''; serialCheckBox(); }
     $('#mxbox').innerHTML = machineExtrasHtml(u || {}, u ? [u.brand, u.model, u.description].join(' ') : '');
     if (u && !isSawText([u.brand, u.model, u.description].join(' '))) loadModelParts('#mpbox', [u.brand, u.model, u.description].join(' '), 'info'); else $('#mpbox').innerHTML = '';
   }
@@ -1451,6 +1503,7 @@ document.addEventListener('change', async e => {
   if (t === 'mxsaw') e.target.closest('.mx').querySelector('.mxsaw').hidden = !e.target.checked;
   if (t === 'mxpower') e.target.closest('.mx').querySelector('.mxbatt').hidden = !['battery', 'electric'].includes(e.target.value);
   if (t === 'tagcheck') checkTagBox();
+  if (t === 'pickupsel') $('#pickupnote').hidden = !e.target.value;
   if (t === 'agdoc') {
     const file = e.target.files[0];
     if (!file) return;

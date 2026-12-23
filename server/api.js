@@ -481,7 +481,7 @@ r.post('/units/:id/transfer', auth.requireRole('counter'), wrap(async (req, res)
 
 const WO_COLS = `w.*, ${TAG_LABEL('w')} AS tag_label, c.name AS customer_name, c.contact_pref, c.email AS customer_email,
   (SELECT p.phone FROM customer_phones p WHERE p.customer_id = c.id ORDER BY p.position LIMIT 1) AS customer_phone,
-  t.name AS tech_name, t.color AS tech_color,
+  t.name AS tech_name, t.color AS tech_color, (SELECT x.name FROM staff x WHERE x.id = w.salesperson_id) AS salesperson_name,
   u.brand AS unit_brand, u.model AS unit_model, u.warranty_until,
   (SELECT count(*)::int FROM warranty_claims k WHERE k.wo_id = w.id) AS claim_count`;
 const WO_FROM = `FROM work_orders w JOIN customers c ON c.id = w.customer_id
@@ -588,6 +588,26 @@ const machineExtras = (b, cur = {}) => {
   return { bar_pitch: bp, bar_gauge: bg, power, use_type: use, bar_size: pick('bar_size', 20), bar_serial: pick('bar_serial', 60).toUpperCase(), battery_serials: batt, hours: pick('hours', 20) };
 };
 
+// Serial number checks at check-in: owned by another customer, already on this customer's file, or on another open repair
+const NO_SERIAL = /^(n\/?a|none|no serial)$/i;
+async function serialCheck(serial, customerId, unitId, woId) {
+  const s = String(serial || '').trim();
+  if (!s || NO_SERIAL.test(s)) return { others: [], mine: [], open: [] };
+  const key = s.replace(/[\s-]/g, '').toLowerCase();
+  const units = await db.all(`SELECT u.id, u.customer_id, u.brand, u.model, u.description, c.name AS customer_name FROM units u JOIN customers c ON c.id = u.customer_id
+    WHERE regexp_replace(lower(u.serial), '[\s-]', '', 'g') = $1 LIMIT 20`, [key]);
+  const open = await db.all(`SELECT w.id, w.number, ${TAG_LABEL('w')} AS tag_label, w.customer_id, c.name AS customer_name, w.status FROM work_orders w JOIN customers c ON c.id = w.customer_id
+    WHERE regexp_replace(lower(w.serial), '[\s-]', '', 'g') = $1 AND w.status NOT IN ('picked_up','cancelled') AND ($2::int IS NULL OR w.id <> $2) LIMIT 20`, [key, woId || null]);
+  return {
+    others: units.filter(u => u.customer_id !== customerId),
+    mine: units.filter(u => u.customer_id === customerId && u.id !== unitId),
+    open
+  };
+}
+r.get('/serial-check', wrap(async (req, res) => {
+  res.json(await serialCheck(req.query.serial, Number(req.query.customer_id) || null, Number(req.query.unit_id) || null, Number(req.query.wo_id) || null));
+}));
+
 r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
   const b = req.body || {};
   const cid = Number(b.customer_id);
@@ -610,6 +630,12 @@ r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
     unitId = u.id;
   }
   if (!unitText && !serial) throw new Bad('What machine is it? Type the model or pick one.');
+  if (!serial) throw new Bad('Type the serial number. If the machine has none, type NA.');
+  if (NO_SERIAL.test(serial)) serial = 'NA';
+  const sc = await serialCheck(serial, cid, unitId, null);
+  if (sc.open.length && !b.serial_ok) throw new Bad(`Serial ${serial} is already on open repair #${sc.open[0].number} (tag ${sc.open[0].tag_label}, ${sc.open[0].customer_name}). Check the serial, or tick "I checked the serial number" to go ahead anyway.`, 409);
+  if (sc.others.length && !b.serial_ok) throw new Bad(`Serial ${serial} is on file for ${sc.others[0].customer_name}. If it was sold, move the machine to this customer first, or tick "I checked the serial number" to go ahead anyway.`, 409);
+  const PICKUP = ['', 'pickup', 'deliver', 'both'];
   const techId = b.tech_id ? Number(b.tech_id) : null;
   let w;
   try {
@@ -617,6 +643,8 @@ r.post('/work-orders', auth.requireRole('tech'), wrap(async (req, res) => {
       `INSERT INTO work_orders(tag, tag_prefix, customer_id, unit_id, unit_text, serial, problem, tech_id, promised_on, created_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id, number, tag, ${TAG_LABEL('work_orders')} AS tag_label`,
       [t.tag, t.prefix, cid, unitId, unitText, serial, str(b.problem, 4000), techId, dateOrNull(b.promised_on), req.staff.id]);
+    await db.q('UPDATE work_orders SET po_number=$2, pickup=$3, pickup_note=$4, estimate_first=$5, estimate=$6, salesperson_id=$7 WHERE id=$1',
+      [w.id, str(b.po_number, 60), PICKUP.includes(b.pickup) ? b.pickup : '', str(b.pickup_note, 300), !!b.estimate_first, numOrNull(b.estimate), b.salesperson_id ? Number(b.salesperson_id) : req.staff.id]);
   } catch (e) {
     if (e.code === '23505') throw new Bad(`Tag ${tagLabel(t)} was just used on another repair. Pick another tag.`, 409);
     throw e;
@@ -658,6 +686,10 @@ r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
     estimate: b.estimate !== undefined ? numOrNull(b.estimate) : cur.estimate,
     labor_hours: b.labor_hours !== undefined ? Number(b.labor_hours) || 0 : cur.labor_hours
   };
+  await db.q('UPDATE work_orders SET po_number=$2, pickup=$3, pickup_note=$4, estimate_first=$5, salesperson_id=$6 WHERE id=$1', [id,
+    b.po_number !== undefined ? str(b.po_number, 60) : cur.po_number, b.pickup !== undefined && ['', 'pickup', 'deliver', 'both'].includes(b.pickup) ? b.pickup : cur.pickup,
+    b.pickup_note !== undefined ? str(b.pickup_note, 300) : cur.pickup_note, b.estimate_first !== undefined ? !!b.estimate_first : cur.estimate_first,
+    b.salesperson_id !== undefined ? (b.salesperson_id ? Number(b.salesperson_id) : null) : cur.salesperson_id]);
   let w;
   try {
     w = await db.one(

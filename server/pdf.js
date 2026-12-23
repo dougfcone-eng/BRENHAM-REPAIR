@@ -183,7 +183,9 @@ function ticket(w, shop) {
       ['Used for', w.use_type === 'commercial' ? 'Commercial' : w.use_type === 'home' ? 'Homeowner' : ''],
       ['Bar', w.bar_size || w.bar_serial ? [w.bar_size && w.bar_size + ' in', w.bar_pitch && w.bar_pitch.replace('LP', ' low profile') + ' pitch', w.bar_gauge && w.bar_gauge + ' gauge', w.bar_serial && 'serial ' + w.bar_serial].filter(Boolean).join(', ') : ''],
       ['Batteries', (w.battery_serials || '').split('\n').filter(Boolean).join(', ')],
-      ['Promised by', fmtDate(w.promised_on)], ['Estimate', w.estimate != null ? money(w.estimate) : '']].filter(p => p[1]);
+      ['Promised by', fmtDate(w.promised_on)], ['Estimate', [w.estimate_first ? 'Call with an estimate before doing the work' : '', w.estimate != null ? money(w.estimate) : ''].filter(Boolean).join(' · ')],
+      ['PO number', w.po_number], ['Pickup / delivery', [{ pickup: 'We pick it up', deliver: 'We deliver it back', both: 'We pick it up and deliver it back' }[w.pickup], w.pickup_note].filter(Boolean).join(' · ')],
+      ['Salesperson', w.salesperson_name], ['Mechanic', w.tech_name]].filter(p => p[1]);
     for (const [k, v] of pairs) {
       const y = doc.y;
       doc.font('Helvetica-Bold').fontSize(11).text(k, 54, y, { width: 110 });

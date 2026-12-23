@@ -708,3 +708,11 @@ CREATE TABLE IF NOT EXISTS rental_changes (
   to_v      text NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS rental_changes_unit ON rental_changes(unit_id, at);
+
+-- Check in: customer PO, pickup and delivery, estimate first, and the salesperson who wrote it up
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS po_number text NOT NULL DEFAULT '';
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS pickup text NOT NULL DEFAULT '';        -- '', pickup, deliver, both
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS pickup_note text NOT NULL DEFAULT '';
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS estimate_first boolean NOT NULL DEFAULT false;
+ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS salesperson_id integer REFERENCES staff(id) ON DELETE SET NULL;
+UPDATE work_orders SET salesperson_id = created_by WHERE salesperson_id IS NULL AND created_by IS NOT NULL;

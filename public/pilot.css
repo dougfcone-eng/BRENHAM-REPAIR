@@ -310,3 +310,5 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .choicebox .glance b{font-size:20px}
 .choicebox .glance small{font-size:12px}
 @media (max-width:640px){.choicebox .glancebar{grid-template-columns:repeat(2,1fr)}}
+.req{font-weight:400;color:var(--cr);font-size:13px}
+.cardflags{display:flex;gap:4px;flex-wrap:wrap}.flag{display:inline-block;padding:1px 8px;border-radius:999px;font-weight:700;background:var(--ct);color:var(--c);border:1px solid var(--c)}
