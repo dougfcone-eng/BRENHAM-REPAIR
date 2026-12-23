@@ -81,6 +81,7 @@ async function seedRentals() {
   await trip(b, 'Casey Testman', day(-3), 780.5, null, null, null, '', true);
   const c = await add('#3', '60 in Lazer Z (practice)', 'PRAC-LZ-60', 'PRAC-DEMO-03', 'demo', 'shop', 45.0, null);
   await trip(c, 'Jordan Practice', day(-9), 38.6, day(-2), 45.0, 'repair', 'Bent blade, deck belt off');
+  await db.q("UPDATE rental_units SET repair_status='progress' WHERE id=$1", [c]);
   await db.q(`INSERT INTO rental_waits(unit_id, renter_name, note) VALUES ($1, 'Pat Example', 'Wants it Saturday')`, [b]);
 }
 

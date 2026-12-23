@@ -30,7 +30,7 @@ test('demo workbook: summary sheet, tag sheets and handhelds', () => {
   assert.equal(u1.serial, 'FAKE001');
   assert.equal(u1.hours, 9.5);
   assert.equal(u1.trips.length, 2);
-  assert.deepEqual(u1.trips[1], { renter_name: 'Renter B', return_status: 'service', out_on: '2026-05-09', in_on: null, hours_out: 4.7, hours_in: 9.5, invoice_no: '153955', notes: 'Sharpened Blades' });
+  assert.deepEqual(u1.trips[1], { renter_name: 'Renter B', return_status: 'service', out_on: '2026-05-09', in_on: null, hours_out: 4.7, hours_in: 9.5, invoice_no: '153955', notes: 'Sharpened Blades', end_unit: '' });
   assert.equal(u2.owner, 'rental');
   assert.equal(u2.swap_at, 800);
   assert.equal(u2.status, 'out');

@@ -682,3 +682,13 @@ CREATE TABLE IF NOT EXISTS staff_prefs (
   staff_id integer PRIMARY KEY REFERENCES staff(id) ON DELETE CASCADE,
   value    jsonb NOT NULL DEFAULT '{}'
 );
+
+-- Demos & rentals use the workbook's own choices: Status Available / Reserved / Out / REPAIR,
+-- Billing Paid / Un-paid / No Charge, Repair status Awaiting Start / In-Progress / Complete
+ALTER TABLE rental_units ADD COLUMN IF NOT EXISTS repair_status text NOT NULL DEFAULT '';
+ALTER TABLE rental_units ADD COLUMN IF NOT EXISTS color text;
+ALTER TABLE rental_trips ADD COLUMN IF NOT EXISTS end_unit text NOT NULL DEFAULT '';
+ALTER TABLE rental_units DROP CONSTRAINT IF EXISTS rental_units_status_check;
+ALTER TABLE rental_units ADD CONSTRAINT rental_units_status_check CHECK (status IN ('available','reserved','out','shop','retired'));
+UPDATE rental_trips SET billing = 'unpaid' WHERE billing = 'charge';
+UPDATE rental_trips SET billing = 'paid' WHERE billing = 'invoiced';

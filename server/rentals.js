@@ -5,8 +5,10 @@ const express = require('express');
 const db = require('./db');
 const auth = require('./auth');
 
-const RETURN = { good: 'Good', service: 'Service needed', repair: 'Repair needed', other: 'Other' };
-const BILLING = { no_charge: 'No charge', charge: 'Charge the customer', invoiced: 'Invoiced' };
+const RETURN = { good: 'Good', service: 'Service Needed', repair: 'Repair Needed', other: 'Other' };
+const BILLING = { paid: 'Paid', unpaid: 'Un-paid', no_charge: 'No Charge' };
+const REPAIR = { awaiting: 'Awaiting Start', progress: 'In-Progress', complete: 'Complete' };
+const STATUS = { available: 'Available', reserved: 'Reserved', out: 'Out', shop: 'REPAIR' };
 
 // ---------- Reading the workbook (no database here, so it can be tested on its own) ----------
 const clean = v => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim());
@@ -36,9 +38,16 @@ function returnOf(v) {
 function billingOf(v) {
   const s = low(v);
   if (/no\s*charge|n\/c|free/.test(s)) return 'no_charge';
-  if (/invoic|billed|paid/.test(s)) return 'invoiced';
-  if (/charge|bill|rent/.test(s)) return 'charge';
+  if (/un-?\s*paid|owe|charge|bill/.test(s)) return 'unpaid';
+  if (/paid|invoic/.test(s)) return 'paid';
   return 'no_charge';
+}
+function repairOf(v) {
+  const s = low(v);
+  if (/await|start/.test(s)) return 'awaiting';
+  if (/progress/.test(s)) return 'progress';
+  if (/complete|done/.test(s)) return 'complete';
+  return '';
 }
 const col = (hdr, ...names) => hdr.findIndex(h => names.some(n => low(h).startsWith(n)));
 
@@ -46,7 +55,7 @@ function parseDemoWorkbook(sheets) {
   const units = new Map();
   const problems = [];
   const unit = tag => {
-    if (!units.has(tag)) units.set(tag, { tag, kind: 'mower', description: '', model_no: '', serial: '', owner: 'demo', status: 'available', hours: null, swap_at: null, notes: [], current: null, waits: [], trips: [] });
+    if (!units.has(tag)) units.set(tag, { tag, kind: 'mower', description: '', model_no: '', serial: '', owner: 'demo', status: 'available', repair_status: '', hours: null, swap_at: null, notes: [], current: null, waits: [], trips: [] });
     return units.get(tag);
   };
 
@@ -73,8 +82,8 @@ function parseDemoWorkbook(sheets) {
       for (const r of rows.slice(h + 1)) {
         const t = { renter_name: clean(g(r, 'name')), return_status: returnOf(g(r, 'ret')), out_on: dateOf(g(r, 'out')), in_on: dateOf(g(r, 'in')),
           hours_out: hoursOf(g(r, 'hout')), hours_in: hoursOf(g(r, 'hin')), invoice_no: clean(g(r, 'inv')).replace(/\.0$/, ''),
-          notes: [clean(g(r, 'notes')), clean(g(r, 'swapped')) && 'Unit at end of term: ' + clean(g(r, 'swapped'))].filter(Boolean).join(' · ') };
-        if (!t.renter_name && !t.out_on && !t.in_on && t.hours_out == null && t.hours_in == null && !t.notes) continue;
+          notes: clean(g(r, 'notes')), end_unit: clean(g(r, 'swapped')) };
+        if (!t.renter_name && !t.out_on && !t.in_on && t.hours_out == null && t.hours_in == null && !t.notes && !t.end_unit) continue;
         u.trips.push(t);
       }
       continue;
@@ -105,9 +114,9 @@ function parseDemoWorkbook(sheets) {
         if (/\(brc\)/i.test(u.description)) u.owner = 'rental';
       }
       const st = low(g(r, 'status'));
-      u.status = st.startsWith('out') ? 'out' : /shop|repair|service/.test(st) ? 'shop' : 'available';
+      u.status = st.startsWith('out') ? 'out' : st.startsWith('reserv') ? 'reserved' : /shop|repair|service/.test(st) ? 'shop' : 'available';
       if (hoursOf(g(r, 'hours')) != null) u.hours = hoursOf(g(r, 'hours'));
-      if (clean(g(r, 'repair'))) u.notes.push('Repair status: ' + clean(g(r, 'repair')));
+      if (clean(g(r, 'repair'))) { u.repair_status = repairOf(g(r, 'repair')); if (!u.repair_status) u.notes.push('Repair status: ' + clean(g(r, 'repair'))); }
       if (u.status === 'out') u.current = { renter_name: clean(g(r, 'renter')), out_on: dateOf(g(r, 'out')), hours_out: hoursOf(g(r, 'hours')), billing: billingOf(g(r, 'billing')) };
       for (const w of clean(g(r, 'wait')).split(/\s*[,;]\s*/).filter(Boolean)) u.waits.push(w);
     }
@@ -149,7 +158,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     res.json({
       units: await db.all(`${UNIT_LIST} WHERE u.status <> 'retired' OR $1 ORDER BY u.status = 'retired', u.kind = 'handheld', length(u.tag), u.tag`, [req.query.all === '1']),
       waits: await db.all('SELECT w.*, c.name AS customer_name, u.tag FROM rental_waits w LEFT JOIN customers c ON c.id = w.customer_id LEFT JOIN rental_units u ON u.id = w.unit_id ORDER BY w.id'),
-      labels: { RETURN, BILLING }
+      labels: { RETURN, BILLING, REPAIR, STATUS }
     });
   }));
   r.get('/rentals/:id', counter, wrap(async (req, res) => {
@@ -208,7 +217,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
       if (!u) throw new Bad('Unit not found.', 404);
       if (u.status === 'out') throw new Bad(`${u.tag} is already out. Check it in first.`);
       if (u.status === 'retired') throw new Bad(`${u.tag} is no longer in the fleet.`);
-      if (u.status === 'shop') throw new Bad(`${u.tag} is in the shop. Tap Ready to go out again first.`);
+      if (u.status === 'shop') throw new Bad(`${u.tag} is in for repair. Change its Status to Available first.`);
       const who = await renter(c, b);
       const h = hrs(b.hours_out, 'Hours out');
       if (h == null) throw new Bad('Read the hour meter and type the hours going out.');
@@ -216,7 +225,7 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
       const t = (await c.query(`INSERT INTO rental_trips(unit_id, customer_id, renter_name, out_on, hours_out, billing, notes, open, created_by)
         VALUES ($1,$2,$3,COALESCE($4::date, CURRENT_DATE),$5,$6,$7,true,$8) RETURNING *`,
         [u.id, who.customer_id, who.renter_name, dateOrNull(b.out_on), h, billing, str(b.notes, 500), req.staff.id])).rows[0];
-      await c.query("UPDATE rental_units SET status='out', hours=$2 WHERE id=$1", [u.id, h]);
+      await c.query("UPDATE rental_units SET status='out', hours=$2, repair_status='' WHERE id=$1", [u.id, h]);
       // Taken off the wait list when they get it
       if (who.customer_id) await c.query('DELETE FROM rental_waits WHERE customer_id=$1 AND (unit_id=$2 OR unit_id IS NULL)', [who.customer_id, u.id]);
       return { u, t };
@@ -244,26 +253,32 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
       await c.query(`UPDATE rental_trips SET open=false, in_on=COALESCE($2::date, CURRENT_DATE), hours_in=$3, return_status=$4, invoice_no=$5, billing=$6, notes=$7 WHERE id=$1`,
         [t.id, dateOrNull(b.in_on), h, ret, str(b.invoice_no, 40), billing, notes]);
       const status = ret === 'service' || ret === 'repair' ? 'shop' : 'available';
-      await c.query('UPDATE rental_units SET status=$2, hours=$3 WHERE id=$1', [u.id, status, h]);
+      await c.query("UPDATE rental_units SET status=$2, hours=$3, repair_status = CASE WHEN $2 = 'shop' THEN 'awaiting' ELSE '' END WHERE id=$1", [u.id, status, h]);
       return { u, t, h, status, ret };
     });
     await log(req.staff.id, 'rental_in', `${out.u.tag} from ${out.t.renter_name}, ${out.h} hrs, ${RETURN[out.ret]}`);
     res.json({ ok: true, status: out.status });
   }));
 
-  // Done in the shop: ready to go out again
-  r.post('/rentals/:id/ready', counter, wrap(async (req, res) => {
-    const u = await db.one("UPDATE rental_units SET status='available' WHERE id=$1 AND status='shop' RETURNING *", [Number(req.params.id)]);
-    if (!u) throw new Bad('That unit is not marked as in the shop.');
-    await log(req.staff.id, 'rental_ready', u.tag);
-    res.json({ ok: true });
-  }));
-
-  // Send an available unit to the shop (it came in needing work without a trip, or someone spotted a problem)
-  r.post('/rentals/:id/shop', counter, wrap(async (req, res) => {
-    const u = await db.one("UPDATE rental_units SET status='shop' WHERE id=$1 AND status='available' RETURNING *", [Number(req.params.id)]);
-    if (!u) throw new Bad('Only an available unit can be sent to the shop. Check it in first.');
-    await log(req.staff.id, 'rental_shop', u.tag);
+  // Change Status between Available, Reserved and REPAIR. Out and back are check-out and check-in, so the trip log has the hours.
+  async function setStatus(req, id, to) {
+    if (!['available', 'reserved', 'shop'].includes(to)) throw new Bad('Pick Available, Reserved or REPAIR.');
+    const u = await db.one('SELECT * FROM rental_units WHERE id=$1', [id]);
+    if (!u) throw new Bad('Unit not found.', 404);
+    if (u.status === 'out') throw new Bad(`${u.tag} is out. Check it in first.`);
+    if (u.status === 'retired') throw new Bad(`${u.tag} is no longer in the fleet.`);
+    await db.q(`UPDATE rental_units SET status=$2, repair_status = CASE WHEN $2 = 'shop' THEN COALESCE(NULLIF(repair_status,''), 'awaiting')
+      WHEN status = 'shop' THEN 'complete' ELSE repair_status END WHERE id=$1`, [id, to]);
+    await log(req.staff.id, 'rental_status', `${u.tag}: ${STATUS[u.status] || u.status} → ${STATUS[to]}`);
+  }
+  r.post('/rentals/:id/status', counter, wrap(async (req, res) => { await setStatus(req, Number(req.params.id), (req.body || {}).status); res.json({ ok: true }); }));
+  r.post('/rentals/:id/ready', counter, wrap(async (req, res) => { await setStatus(req, Number(req.params.id), 'available'); res.json({ ok: true }); }));
+  r.post('/rentals/:id/repair', counter, wrap(async (req, res) => {
+    const v = (req.body || {}).repair_status;
+    if (v !== '' && !REPAIR[v]) throw new Bad('Pick Awaiting Start, In-Progress or Complete.');
+    const u = await db.one('UPDATE rental_units SET repair_status=$2 WHERE id=$1 RETURNING tag', [Number(req.params.id), v]);
+    if (!u) throw new Bad('Unit not found.', 404);
+    await log(req.staff.id, 'rental_repair', `${u.tag}: ${REPAIR[v] || 'blank'}`);
     res.json({ ok: true });
   }));
 
@@ -275,9 +290,9 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
     const f = { renter_name: b.renter_name !== undefined ? str(b.renter_name, 120) : t.renter_name, out_on: b.out_on !== undefined ? dateOrNull(b.out_on) : t.out_on,
       in_on: b.in_on !== undefined ? dateOrNull(b.in_on) : t.in_on, hours_out: b.hours_out !== undefined ? hrs(b.hours_out, 'Hours out') : t.hours_out,
       hours_in: b.hours_in !== undefined ? hrs(b.hours_in, 'Hours in') : t.hours_in, invoice_no: b.invoice_no !== undefined ? str(b.invoice_no, 40) : t.invoice_no,
-      notes: b.notes !== undefined ? str(b.notes, 1000) : t.notes, billing: BILLING[b.billing] ? b.billing : t.billing,
+      notes: b.notes !== undefined ? str(b.notes, 1000) : t.notes, end_unit: b.end_unit !== undefined ? str(b.end_unit, 200) : t.end_unit, billing: BILLING[b.billing] ? b.billing : t.billing,
       return_status: b.return_status !== undefined ? (RETURN[b.return_status] ? b.return_status : null) : t.return_status };
-    await db.q(`UPDATE rental_trips SET renter_name=$2, out_on=$3, in_on=$4, hours_out=$5, hours_in=$6, invoice_no=$7, notes=$8, billing=$9, return_status=$10 WHERE id=$1`,
+    await db.q(`UPDATE rental_trips SET renter_name=$2, out_on=$3, in_on=$4, hours_out=$5, hours_in=$6, invoice_no=$7, notes=$8, end_unit=$9, billing=$10, return_status=$11 WHERE id=$1`,
       [t.id, ...Object.values(f)]);
     await log(req.staff.id, 'rental_trip_edit', `trip ${t.id}: ${t.hours_out ?? ''}-${t.hours_in ?? ''} → ${f.hours_out ?? ''}-${f.hours_in ?? ''}`);
     res.json({ ok: true });
@@ -317,8 +332,8 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
       for (const u of units) {
         let row = (await c.query('SELECT * FROM rental_units WHERE tag=$1', [u.tag])).rows[0];
         if (!row) {
-          row = (await c.query(`INSERT INTO rental_units(tag, kind, description, model_no, serial, owner, status, hours, swap_at, notes) VALUES ($1,$2,$3,$4,$5,$6,'available',$7,$8,$9) RETURNING *`,
-            [u.tag, u.kind, u.description, u.model_no, u.serial, u.owner, u.hours, u.swap_at, u.notes])).rows[0];
+          row = (await c.query(`INSERT INTO rental_units(tag, kind, description, model_no, serial, owner, status, hours, swap_at, notes, repair_status) VALUES ($1,$2,$3,$4,$5,$6,'available',$7,$8,$9,$10) RETURNING *`,
+            [u.tag, u.kind, u.description, u.model_no, u.serial, u.owner, u.hours, u.swap_at, u.notes, u.repair_status])).rows[0];
           result.added++;
         } else {
           await c.query(`UPDATE rental_units SET description=COALESCE(NULLIF(description,''),$2), model_no=COALESCE(NULLIF(model_no,''),$3), serial=COALESCE(NULLIF(serial,''),$4),
@@ -330,9 +345,9 @@ module.exports = function rentalRoutes({ Bad, wrap, str, log, dateOrNull }) {
         for (const t of u.trips) {
           const cid = t.renter_name ? names.get(t.renter_name.toLowerCase()) || null : null;
           if (cid) result.matched++;
-          await c.query(`INSERT INTO rental_trips(unit_id, customer_id, renter_name, out_on, hours_out, billing, in_on, hours_in, return_status, invoice_no, notes, open, src, created_by)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'import',$13)`,
-            [row.id, cid, t.renter_name || '', t.out_on, t.hours_out, t.billing || 'no_charge', t.in_on || null, t.hours_in ?? null, t.return_status || null, t.invoice_no || '', t.notes || '', !!t.open, req.staff.id]);
+          await c.query(`INSERT INTO rental_trips(unit_id, customer_id, renter_name, out_on, hours_out, billing, in_on, hours_in, return_status, invoice_no, notes, open, src, created_by, end_unit)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'import',$13,$14)`,
+            [row.id, cid, t.renter_name || '', t.out_on, t.hours_out, t.billing || 'no_charge', t.in_on || null, t.hours_in ?? null, t.return_status || null, t.invoice_no || '', t.notes || '', !!t.open, req.staff.id, t.end_unit || '']);
           result.trips_added++;
         }
         await c.query('UPDATE rental_units SET status=$2, hours=COALESCE($3, hours) WHERE id=$1', [row.id, u.trips.some(t => t.open) ? 'out' : u.status === 'out' ? 'available' : u.status, u.hours]);
