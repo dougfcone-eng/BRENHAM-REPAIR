@@ -708,17 +708,188 @@ async function pageInventory(filter) {
   if (!isCounter()) { location.hash = '#/'; return; }
   loading('#/sales');
   if (filter === 'models') return pageModelParts();
+  if (filter === 'count') return pageCount();
+  if (filter === 'adjust') return pageAdjustments();
   if (filter === 'reorder') return pageReorder();
   const list = await GET('/items' + (filter === 'low' ? '?low=1' : ''));
   frame('#/sales', `${salesNav('#/inventory')}
     <div class="bar"><label style="flex:1">Search by part number, barcode, name or brand<input id="invq" data-act-input="invfind" autocomplete="off"></label>
-      <div class="subnav" style="margin:0"><a href="#/inventory" ${filter !== 'low' ? 'aria-current="page"' : ''}>Recent</a><a href="#/inventory/low" ${filter === 'low' ? 'aria-current="page"' : ''}>Low stock</a><a href="#/inventory/models">Parts by model</a><a href="#/inventory/reorder">Reorder list</a><a href="#/po">Purchase orders</a></div>
+      <div class="subnav" style="margin:0"><a href="#/inventory" ${filter !== 'low' ? 'aria-current="page"' : ''}>Recent</a><a href="#/inventory/low" ${filter === 'low' ? 'aria-current="page"' : ''}>Low stock</a><a href="#/inventory/models">Parts by model</a><a href="#/inventory/count">📋 Count</a><a href="#/inventory/adjust">± Adjustments</a><a href="#/inventory/reorder">Reorder list</a><a href="#/po">Purchase orders</a></div>
       ${isMgr() ? '<button class="pri" data-act="itemedit" data-id="">+ Add an item</button>' : ''}</div>
     <div id="itemform"></div>
     <div id="labelq">${labelQueue()}</div>
     <div id="invlist" class="list">${invRows(list)}</div>
     <p class="hint">${isMgr() ? 'Tap an item to change its price or count. ' : ''}Bringing in the Flyntlok parts list and supplier price files comes next.</p>`);
 }
+// ---------- Inventory adjustments: change the count on hand during the year, with why ----------
+const ADJ_REASONS = { damaged: 'Damaged', lost: 'Lost or missing', found: 'Found', shop_use: 'Used in the shop', supplier_return: 'Sent back to the supplier', correction: 'Count was wrong', other: 'Other' };
+async function adjOpen(id) {
+  const it = (await GET('/items/' + id).catch(() => null)) || (app.cache.invList || []).find(x => x.id === Number(id));
+  const box = $('#itemform');
+  box.innerHTML = `<form class="form panel adjform" data-form="adjsave" data-id="${it.id}" style="max-width:640px;margin:0 0 16px">
+    <h3 style="margin-top:0">± Adjust the count: ${it.part_no ? `<span class="mono">${esc(it.part_no)}</span> · ` : ''}${esc([it.brand, it.description].filter(Boolean).join(' '))}</h3>
+    <p style="margin:0 0 8px">On hand now: <b class="bigqty">${Number(it.on_hand)}</b></p>
+    <div class="row"><label>New count on the shelf<input name="set" inputmode="decimal" autocomplete="off" placeholder="What's really there"></label>
+      <label>or add / take off (− to take off)<input name="change" inputmode="decimal" autocomplete="off" placeholder="e.g. -1 or 3"></label></div>
+    <p style="margin:6px 0 4px"><b>Why?</b></p>
+    <div class="paybtns other">${Object.entries(ADJ_REASONS).map(([k, t]) => `<label class="chk retreason"><input type="radio" name="reason" value="${k}" required> ${t}</label>`).join('')}</div>
+    <label>Note (optional; needed for Other)<input name="note" maxlength="200"></label>
+    <p class="err" id="adjerr"></p>
+    <div class="acts" style="justify-content:flex-start"><button class="pri">Save the new count</button><button type="button" data-act="adjclose">Cancel</button></div>
+    <p class="hint">Saved with who did it and when, under <a href="#/inventory/adjust">± Adjustments</a>.</p></form>`;
+  box.scrollIntoView({ block: 'start' });
+  box.querySelector('[name=set]').focus();
+}
+Object.assign(ACT, {
+  adjopen: d => adjOpen(d.id).catch(oops),
+  adjclose: () => { $('#itemform').innerHTML = ''; }
+});
+Object.assign(FORM, {
+  adjsave: async (f, form) => {
+    if ((f.set === '') === (f.change === '')) { $('#adjerr').textContent = f.set === '' ? 'Type the new count, or how many to add or take off.' : 'Type one or the other, not both.'; return; }
+    try { const it = await POST(`/items/${form.dataset.id}/adjust`, f); toast(`Saved: ${Number(it.on_hand)} on hand`); refresh(); } catch (e) { $('#adjerr').textContent = e.message; }
+  }
+});
+async function pageAdjustments() {
+  const F = app.cache.adjF = app.cache.adjF || { from: '', to: '' };
+  const d = await GET(`/inv-adjustments?from=${F.from || ''}&to=${F.to || ''}`);
+  app.cache.adjRows = d.rows;
+  const mgr = isMgr();
+  const val = d.rows.reduce((t, a) => t + (a.to_qty - a.from_qty) * (a.cost || 0), 0);
+  frame('#/sales', `${salesNav('#/inventory')}
+    <div class="bar"><h2>± Inventory adjustments</h2><a class="btnlink" href="#/inventory">Back to inventory</a></div>
+    <form class="bar" data-form="adjf"><label>From<input type="date" name="from" value="${F.from}"></label><label>To<input type="date" name="to" value="${F.to}"></label><button>Show</button>
+      <button type="button" data-act="adjprint">Print</button><button type="button" data-act="adjcsv">Download for Excel</button></form>
+    <p class="hint">Every change to a count on hand that isn't a sale, a return or a received order: adjustments, the yearly count, and changes made on an item. To adjust an item, tap <b>± Adjust count</b> on it in Inventory.</p>
+    <div id="adjsheet"><div class="scroll"><table class="wtbl"><thead><tr><th>When</th><th>Item</th><th class="n">Was</th><th class="n">Now</th><th class="n">Change</th><th>Why</th><th>Who</th>${mgr ? '<th class="n">At cost</th>' : ''}</tr></thead><tbody>
+      ${d.rows.map(a => { const ch = Math.round((a.to_qty - a.from_qty) * 100) / 100; return `<tr><td style="white-space:nowrap">${fmtWhen(a.at)}</td><td>${a.part_no ? `<span class="mono">${esc(a.part_no)}</span> ` : ''}${esc([a.brand, a.description].filter(Boolean).join(' '))}</td>
+        <td class="n">${a.from_qty}</td><td class="n">${a.to_qty}</td><td class="n"><b style="color:${ch < 0 ? 'var(--cr)' : 'var(--cg)'}">${ch > 0 ? '+' : ''}${ch}</b></td><td>${esc(a.reason_name)}${a.note ? ': ' + esc(a.note) : ''}</td><td>${esc(a.staff_name || '')}</td>${mgr ? `<td class="n">${money(ch * (a.cost || 0))}</td>` : ''}</tr>`; }).join('') || '<tr><td colspan="8" class="mut">No adjustments.</td></tr>'}
+      </tbody>${mgr && d.rows.length ? `<tfoot><tr><td colspan="7" class="n"><b>Total at cost</b></td><td class="n"><b>${money(val)}</b></td></tr></tfoot>` : ''}</table></div></div>`);
+}
+Object.assign(FORM, { adjf: (f, form) => { app.cache.adjF = { from: form.from.value, to: form.to.value }; refresh(); } });
+const csvSave = (rows, name) => { const cell = v => { const t = String(v ?? ''); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([rows.map(r => r.map(cell).join(',')).join('\n')], { type: 'text/csv' })); a.download = name; a.click(); };
+Object.assign(ACT, {
+  adjprint: () => printDoc(`<h2>Inventory adjustments</h2><p>Brenham Repair Center</p>${$('#adjsheet').innerHTML}`),
+  adjcsv: () => csvSave([['When', 'Part #', 'Brand', 'Description', 'Was', 'Now', 'Change', 'Why', 'Note', 'Who', ...(isMgr() ? ['Cost each'] : [])],
+    ...app.cache.adjRows.map(a => [String(a.at).slice(0, 16).replace('T', ' '), a.part_no, a.brand, a.description, a.from_qty, a.to_qty, Math.round((a.to_qty - a.from_qty) * 100) / 100, a.reason_name, a.note, a.staff_name, ...(isMgr() ? [a.cost] : [])])], 'inventory_adjustments.csv')
+});
+
+// ---------- The yearly physical count ----------
+// A manager starts it. Everyone scans or types each part and how many are on that shelf (the same part on
+// two shelves adds up). Counters don't see what the system says, so the count is honest. A manager posts it.
+async function pageCount() {
+  const d = await GET('/inv-counts');
+  const ct = app.cache.count = d.open;
+  const mgr = isMgr();
+  if (!ct) {
+    frame('#/sales', `${salesNav('#/inventory')}
+      <div class="bar"><h2>📋 Physical inventory count</h2><a class="btnlink" href="#/inventory">Back to inventory</a></div>
+      <div class="panel" style="max-width:760px">${mgr ? `<form data-form="countstart" class="form" style="max-width:none"><h3 style="margin-top:0">Start the count</h3>
+          <p class="hint" style="margin-top:0">While the count is going, everyone can count from any device: scan or type a part, then type how many are on that shelf. Sales can go on during the count; they're allowed for when you post it.</p>
+          <label>Name<input name="name" value="Inventory count ${new Date().getFullYear()}"></label><button class="pri" style="min-height:56px">Start the count</button></form>`
+        : '<p style="margin:0">No count is going right now. A manager starts the yearly count.</p>'}</div>
+      ${d.list.length ? `<div class="panel" style="max-width:760px;margin-top:16px"><h3>Past counts</h3><div class="list">${d.list.map(c => `<a class="${c.status === 'posted' ? 'c-g' : 'c-n'}" href="#" data-act="countview" data-id="${c.id}"><b>${esc(c.name)}</b><span>${c.status === 'posted' ? 'Posted ' + fmtDate(c.posted_at) : c.status === 'cancelled' ? 'Cancelled' : 'Going'} · ${c.lines} items counted · started by ${esc(c.started_by_name || '')}</span></a>`).join('')}</div></div>` : ''}
+      <div id="countreport"></div>`);
+    return;
+  }
+  const diff = l => Math.round((l.will_be - l.on_hand) * 100) / 100;
+  const diffVal = ct.lines.reduce((t, l) => t + diff(l) * l.cost, 0);
+  frame('#/sales', `${salesNav('#/inventory')}
+    <div class="bar"><h2>📋 ${esc(ct.name)}</h2><span class="chip c-y">Counting now</span><span class="mut">${ct.lines.length} item${ct.lines.length === 1 ? '' : 's'} counted · started ${fmtDate(ct.started_at)} by ${esc(ct.started_by_name || '')}</span></div>
+    <div class="grid2"><div>
+      <div class="panel countbox"><h3 style="margin-top:0">Count a part</h3>
+        <label>1. Scan or type the part number or barcode<input id="cntq" autocomplete="off" enterkeyhint="search" placeholder="Scan, or type and press Enter"></label>
+        <div id="cntpick"></div></div>
+      <div class="panel" style="margin-top:16px"><h3>Counted so far</h3>
+        <label class="boardfind" style="margin-top:0">Find in the list<input id="cntfind" type="search" autocomplete="off"></label>
+        <div class="scroll"><table class="wtbl cnttbl"><thead><tr><th>Item</th><th class="n">Counted</th>${mgr ? '<th class="n">System says</th><th class="n">Difference</th>' : ''}<th>Who</th><th></th></tr></thead><tbody>
+        ${ct.lines.map(l => { const df = diff(l); return `<tr data-find="${esc([l.part_no, l.barcode, l.brand, l.description].join(' ').toLowerCase())}"><td>${l.part_no ? `<span class="mono">${esc(l.part_no)}</span> ` : ''}${esc([l.brand, l.description].filter(Boolean).join(' '))}</td>
+          <td class="n"><b>${l.counted}</b></td>${mgr ? `<td class="n">${l.on_hand}</td><td class="n ${df < 0 ? 'neg' : df > 0 ? 'pos' : ''}">${df > 0 ? '+' : ''}${df}${df ? `<br><small>${money(df * l.cost)}</small>` : ''}</td>` : ''}
+          <td><small>${esc(l.counted_by_name || '')}<br>${fmtWhen(l.counted_at)}</small></td>
+          <td><button class="sm" data-act="cntagain" data-id="${l.item_id}">Recount</button> <button class="sm" data-act="cntdel" data-id="${l.item_id}" aria-label="Take off the count">✕</button></td></tr>`; }).join('') || `<tr><td colspan="6" class="mut">Nothing counted yet.</td></tr>`}
+        </tbody></table></div></div>
+    </div><div>
+      ${mgr ? `<div class="panel"><h3 style="margin-top:0">Manager: finish the count</h3>
+        <dl class="sum"><dt>Items counted</dt><dd>${ct.lines.length}</dd>
+          <dt>Counted items that are off</dt><dd>${ct.lines.filter(l => diff(l)).length} · <b>${money(diffVal)}</b> at cost</dd>
+          <dt>Items nobody counted yet</dt><dd>${ct.uncounted.n} (${ct.uncounted.qty} pieces, ${money(ct.uncounted.value)} at cost) <button class="sm" data-act="cntuncounted">Show them</button></dd></dl>
+        <div id="cntunc"></div>
+        <label class="chk"><input type="checkbox" id="cntzero"> Items nobody counted were not found: set them to 0</label>
+        <p class="hint">Leave it unticked to keep what the system says for items nobody counted.</p>
+        <div class="acts" style="justify-content:flex-start"><button class="pri" data-act="cntpost" style="min-height:56px">Post the count</button>
+          <button data-act="cntprint">Print the differences</button><button data-act="cntcsv">Download for Excel</button><button data-act="cntcancel">Cancel the count</button></div>
+        <p class="hint">Posting sets each counted item to what was counted, plus or minus anything sold or received after it was counted. Every change is saved under ± Adjustments.</p></div>`
+      : `<div class="panel"><h3 style="margin-top:0">How to count</h3><ol style="margin:0;padding-left:20px;line-height:1.6"><li>Scan the part's barcode, or type its part number and press Enter.</li><li>Type how many are on this shelf and press Enter.</li><li>The same part on another shelf? Scan it again: it adds to the count.</li><li>Made a mistake? Tap Recount and type the right total.</li></ol></div>`}
+    </div></div>`);
+  $('#cntq').focus();
+}
+function cntPickItem(it, mode) {
+  const ct = app.cache.count;
+  const had = ct.lines.find(l => l.item_id === it.id);
+  $('#cntpick').innerHTML = `<form data-form="cntsave" data-id="${it.id}" class="cntform"><p style="margin:8px 0"><b>${it.part_no ? `<span class="mono">${esc(it.part_no)}</span> · ` : ''}${esc([it.brand, it.description].filter(Boolean).join(' '))}</b>
+      ${had ? `<br><span class="chip c-b">Already counted: ${had.counted}</span>` : ''}</p>
+    <div class="row"><label>2. How many ${mode === 'set' ? 'in all (the right total)' : 'on this shelf'}<input name="qty" inputmode="decimal" required autocomplete="off" class="bigin"></label>
+      <input type="hidden" name="mode" value="${mode || (had ? 'add' : 'set')}"><button class="pri" style="min-height:56px">${had && mode !== 'set' ? 'Add to the count' : 'Save'}</button></div>
+    ${had && mode !== 'set' ? `<p class="hint" style="margin:0">It adds to the ${had.counted} already counted. <button type="button" class="sm" data-act="cntagain" data-id="${it.id}">Type the total instead</button></p>` : ''}</form>`;
+  $('#cntpick [name=qty]').focus();
+}
+document.addEventListener('keydown', async e => {
+  if (e.key !== 'Enter' || e.target.id !== 'cntq') return;
+  e.preventDefault();
+  const q = e.target.value.trim(); if (!q) return;
+  try {
+    const list = await GET('/items?q=' + encodeURIComponent(q));
+    const Q = q.toLowerCase();
+    const exact = list.filter(i => (i.barcode || '').toLowerCase() === Q || (i.part_no || '').toLowerCase() === Q);
+    const pick = exact.length === 1 ? exact[0] : list.length === 1 ? list[0] : null;
+    app.cache.cntHits = list;
+    if (pick) cntPickItem(pick);
+    else $('#cntpick').innerHTML = list.length ? `<p class="hint">Pick the part:</p><div class="list">${list.slice(0, 20).map(i => `<a href="#" data-act="cntpick" data-id="${i.id}" class="c-b"><b>${i.part_no ? `<span class="mono">${esc(i.part_no)}</span> · ` : ''}${esc([i.brand, i.description].filter(Boolean).join(' '))}</b></a>`).join('')}</div>`
+      : `<div class="warn c-o">"${esc(q)}" isn't in inventory. Check the number, or ask a manager to add the part, then count it.</div>`;
+  } catch (er) { oops(er); }
+});
+document.addEventListener('input', e => {
+  if (e.target.id !== 'cntfind') return;
+  const w = e.target.value.toLowerCase().split(/\s+/).filter(Boolean);
+  document.querySelectorAll('.cnttbl tbody tr[data-find]').forEach(r => { r.hidden = !w.every(x => r.dataset.find.includes(x)); });
+});
+Object.assign(FORM, {
+  countstart: async f => { try { await POST('/inv-counts', f); toast('Count started'); refresh(); } catch (e) { oops(e); } },
+  cntsave: async (f, form) => {
+    try {
+      app.cache.count = await POST(`/inv-counts/${app.cache.count.id}/count`, { item_id: form.dataset.id, qty: f.qty, mode: f.mode });
+      toast('Counted'); await refresh(); const q = $('#cntq'); if (q) { q.value = ''; q.focus(); }
+    } catch (e) { oops(e); }
+  }
+});
+Object.assign(ACT, {
+  cntpick: d => cntPickItem(app.cache.cntHits.find(i => i.id === Number(d.id))),
+  cntagain: d => { const l = app.cache.count.lines.find(x => x.item_id === Number(d.id)); cntPickItem({ id: l.item_id, part_no: l.part_no, brand: l.brand, description: l.description }, 'set'); $('#cntpick').scrollIntoView({ block: 'center' }); },
+  cntdel: async d => { if (!confirm('Take this item off the count?')) return; try { await api('DELETE', `/inv-counts/${app.cache.count.id}/lines/${d.id}`); refresh(); } catch (e) { oops(e); } },
+  cntuncounted: async () => { const list = await GET(`/inv-counts/${app.cache.count.id}/uncounted`); app.cache.cntUnc = list;
+    $('#cntunc').innerHTML = `<div class="scroll" style="max-height:320px"><table class="wtbl"><thead><tr><th>Item</th><th class="n">System says</th></tr></thead><tbody>${list.map(i => `<tr><td>${i.part_no ? `<span class="mono">${esc(i.part_no)}</span> ` : ''}${esc([i.brand, i.description].filter(Boolean).join(' '))}</td><td class="n">${i.on_hand}</td></tr>`).join('') || '<tr><td colspan="2">Every item has been counted.</td></tr>'}</tbody></table></div>`; },
+  cntpost: async () => {
+    const zero = $('#cntzero').checked, ct = app.cache.count;
+    if (!confirm(`Post "${ct.name}"? ${ct.lines.length} counted items get their counted numbers${zero ? `, and ${ct.uncounted.n} items nobody counted go to 0` : ''}. This can't be undone.`)) return;
+    try { const r = await POST(`/inv-counts/${ct.id}/post`, { zero_uncounted: zero }); toast('Count posted'); app.cache.countView = r; refresh(); } catch (e) { oops(e); }
+  },
+  cntcancel: async () => { if (!confirm('Cancel this count? What was counted is thrown away, and no numbers change.')) return; try { await POST(`/inv-counts/${app.cache.count.id}/cancel`, {}); refresh(); } catch (e) { oops(e); } },
+  cntprint: () => printDoc(cntReport(app.cache.count)),
+  cntcsv: () => { const ct = app.cache.count; csvSave([['Part #', 'Brand', 'Description', 'Counted', 'System says', 'Difference', 'Cost each', 'Difference at cost', 'Counted by'],
+    ...ct.lines.map(l => { const df = Math.round((l.will_be - l.on_hand) * 100) / 100; return [l.part_no, l.brand, l.description, l.counted, l.on_hand, df, l.cost, Math.round(df * l.cost * 100) / 100, l.counted_by_name]; })], ct.name.replace(/[^\w]+/g, '_') + '.csv'); },
+  countview: async d => { const ct = await GET('/inv-counts/' + d.id); $('#countreport').innerHTML = `<div class="panel" style="margin-top:16px">${cntReport(ct)}<button data-act="cntprint2">Print</button></div>`; app.cache.countViewed = ct; },
+  cntprint2: () => printDoc(cntReport(app.cache.countViewed))
+});
+// The count's differences, for printing (and to look back at a posted count)
+function cntReport(ct) {
+  const rows = ct.lines.map(l => ({ ...l, df: ct.status === 'posted' ? null : Math.round((l.will_be - l.on_hand) * 100) / 100 }));
+  return `<h2>${esc(ct.name)}</h2><p>Brenham Repair Center · ${ct.status === 'posted' ? `posted ${fmtDate(ct.posted_at)} by ${esc(ct.posted_by_name || '')}` : 'not posted yet'} · ${rows.length} items counted</p>
+    <table class="wtbl"><thead><tr><th>Part #</th><th>Item</th><th class="n">Counted</th>${ct.status === 'posted' ? '' : '<th class="n">System says</th><th class="n">Difference</th><th class="n">At cost</th>'}</tr></thead><tbody>
+    ${rows.filter(r => ct.status === 'posted' || r.df).map(r => `<tr><td>${esc(r.part_no || '')}</td><td>${esc([r.brand, r.description].filter(Boolean).join(' '))}</td><td class="n">${r.counted}</td>${ct.status === 'posted' ? '' : `<td class="n">${r.on_hand}</td><td class="n">${r.df > 0 ? '+' : ''}${r.df}</td><td class="n">${money(r.df * r.cost)}</td>`}</tr>`).join('') || '<tr><td colspan="6">Every counted item matches.</td></tr>'}</tbody></table>
+    ${ct.status === 'posted' ? '<p class="hint">What changed is under ± Adjustments (why: Physical count).</p>' : '<p>Only items that are off are listed.</p>'}`;
+}
+
 // Part labels (2.25 x 1.25 in): tap 🏷 Label on items, set how many, then print them all at once
 function labelQueue() {
   const q = app.cache.labelQ || [];
@@ -740,7 +911,8 @@ const invRows = list => list.map(i => {
   const low = i.reorder_at > 0 && i.on_hand <= i.reorder_at;
   return `<a href="#" data-act="${isMgr() ? 'itemedit' : 'noop'}" data-id="${i.id}" class="${low ? 'c-r' : i.category === 'equipment' ? 'c-g' : 'c-b'}"><b>${i.part_no ? `<span class="mono">${esc(i.part_no)}</span> · ` : ''}${esc([i.brand, i.description].filter(Boolean).join(' '))}</b>
     <span>${money(i.list_price)} · ${i.on_hand} on hand${low ? ' · <b>reorder</b>' : ''}${i.taxable ? '' : ' · no tax'}</span>${supersedeHtml(i, app.cache.invQ || '')}
-    <button class="sm labeladd" data-act="labeladd" data-id="${i.id}" data-n="${esc([i.part_no, i.brand, i.description].filter(Boolean).join(' · '))}" data-qty="${Math.max(1, Math.round(Number(i.on_hand)) || 1)}">🏷 Label</button></a>`;
+    <span class="itembtns"><button class="sm" data-act="adjopen" data-id="${i.id}">± Adjust count</button>
+    <button class="sm labeladd" data-act="labeladd" data-id="${i.id}" data-n="${esc([i.part_no, i.brand, i.description].filter(Boolean).join(' · '))}" data-qty="${Math.max(1, Math.round(Number(i.on_hand)) || 1)}">🏷 Label</button></span></a>`;
 }).join('') || '<p class="empty">No items found.</p>';
 
 function itemForm(i) {

@@ -378,3 +378,8 @@ td.ed:focus{outline-offset:-3px;background:#eefbea}
 .holdrow{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 .holdform{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .holdform select,.holdform input{width:auto;min-width:120px}
+.itembtns{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}
+.bigqty{font-size:22px}
+.cntform .bigin,.countbox input{font-size:22px;min-height:56px}
+.cnttbl td.neg{color:var(--cr);font-weight:800}
+.cnttbl td.pos{color:var(--cg);font-weight:800}

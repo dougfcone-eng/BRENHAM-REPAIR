@@ -112,6 +112,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     if (renum) await log(req.staff.id, 'item_renumber', `${it.description}: old # ${cur.part_no} → new # ${it.part_no}`);
     if (cur.list_price !== it.list_price) await log(req.staff.id, 'item_price', `${it.part_no || it.description}: ${cur.list_price} → ${it.list_price}`);
     if (cur.on_hand !== it.on_hand) await log(req.staff.id, 'item_count', `${it.part_no || it.description}: ${cur.on_hand} → ${it.on_hand}`);
+    if (cur.on_hand !== it.on_hand) await db.q("INSERT INTO inv_adjustments(item_id, from_qty, to_qty, reason, cost, staff_id) VALUES ($1,$2,$3,'item_edit',$4,$5)", [it.id, cur.on_hand, it.on_hand, it.cost, req.staff.id]);
     res.json(it);
   }));
 

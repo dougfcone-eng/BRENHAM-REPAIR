@@ -756,3 +756,40 @@ ALTER TABLE sales ADD COLUMN IF NOT EXISTS return_reason text NOT NULL DEFAULT '
 CREATE INDEX IF NOT EXISTS sales_return_of ON sales(return_of);
 ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS return_of integer REFERENCES sale_lines(id) ON DELETE SET NULL;
 ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS restock boolean NOT NULL DEFAULT false;
+
+-- Inventory: every change to the count on hand that isn't a sale or a received order, with why and who
+CREATE TABLE IF NOT EXISTS inv_adjustments (
+  id         serial PRIMARY KEY,
+  item_id    integer NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  from_qty   numeric(10,2) NOT NULL,
+  to_qty     numeric(10,2) NOT NULL,
+  reason     text NOT NULL,
+  note       text NOT NULL DEFAULT '',
+  cost       numeric(10,2) NOT NULL DEFAULT 0,
+  count_id   integer,
+  staff_id   integer REFERENCES staff(id) ON DELETE SET NULL,
+  at         timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS inv_adj_item ON inv_adjustments(item_id, at);
+CREATE INDEX IF NOT EXISTS inv_adj_at ON inv_adjustments(at);
+-- The yearly physical count: open while people count the shelves, then a manager posts it
+CREATE TABLE IF NOT EXISTS inv_counts (
+  id         serial PRIMARY KEY,
+  name       text NOT NULL,
+  status     text NOT NULL DEFAULT 'open' CHECK (status IN ('open','posted','cancelled')),
+  started_by integer REFERENCES staff(id) ON DELETE SET NULL,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  posted_by  integer REFERENCES staff(id) ON DELETE SET NULL,
+  posted_at  timestamptz,
+  zero_uncounted boolean NOT NULL DEFAULT false
+);
+CREATE UNIQUE INDEX IF NOT EXISTS inv_counts_one_open ON inv_counts((true)) WHERE status = 'open';
+CREATE TABLE IF NOT EXISTS inv_count_lines (
+  count_id   integer NOT NULL REFERENCES inv_counts(id) ON DELETE CASCADE,
+  item_id    integer NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  counted    numeric(10,2) NOT NULL DEFAULT 0,
+  on_hand_at numeric(10,2) NOT NULL,   -- what the system said when this item was first counted (sales during the count are allowed for)
+  counted_by integer REFERENCES staff(id) ON DELETE SET NULL,
+  counted_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (count_id, item_id)
+);

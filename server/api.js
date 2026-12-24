@@ -1097,6 +1097,7 @@ r.use(require('./timers')({ Bad, wrap, str, log }));
 r.use(require('./reports')({ Bad, wrap, dateOrNull }));
 r.use(require('./rentals')({ Bad, wrap, str, log, dateOrNull }));
 r.use(require('./purchasing')({ Bad, wrap, str, log }));
+r.use(require('./inventory')({ Bad, wrap, str, log }));
 r.use(require('./sales')({ Bad, wrap, str, log, numOrNull, dateOrNull }));
 
 // Errors: friendly message for expected problems, plain "something went wrong" otherwise
