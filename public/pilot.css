@@ -385,3 +385,4 @@ td.ed:focus{outline-offset:-3px;background:#eefbea}
 .cnttbl td.pos{color:var(--cg);font-weight:800}
 .onhandbtn b{font-size:16px;margin-right:4px}
 .itembtns .labeladd{margin-top:0}.itembtns{align-items:center}
+.pricebtn b{font-size:16px}

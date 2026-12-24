@@ -721,6 +721,37 @@ async function pageInventory(filter) {
     <div id="invlist" class="list">${invRows(list)}</div>
     <p class="hint">${isMgr() ? 'Tap an item to change its price or count. ' : ''}Bringing in the Flyntlok parts list and supplier price files comes next.</p>`);
 }
+// ---------- Change an item's price from the inventory list (managers) ----------
+async function priceOpen(id) {
+  if (!isMgr()) { toast('Only a manager can change prices'); return; }
+  const it = await GET('/items/' + id);
+  const box = $('#itemform');
+  box.innerHTML = `<form class="form panel adjform" data-form="pricesave" data-id="${it.id}" style="max-width:640px;margin:0 0 16px">
+    <h3 style="margin-top:0">Price: ${it.part_no ? `<span class="mono">${esc(it.part_no)}</span> · ` : ''}${esc([it.brand, it.description].filter(Boolean).join(' '))}</h3>
+    <div class="row"><label>Price ($)<input name="list_price" inputmode="decimal" value="${Number(it.list_price).toFixed(2)}" required></label>
+      <label>Our cost ($)<input name="cost" inputmode="decimal" value="${Number(it.cost).toFixed(2)}"></label></div>
+    <p class="hint" id="pricemargin"></p>
+    <p class="err" id="priceerr"></p>
+    <div class="acts" style="justify-content:flex-start"><button class="pri">Save the price</button><button type="button" data-act="adjclose">Cancel</button></div>
+    <p class="hint">Price changes are saved in the activity log with who changed them.</p></form>`;
+  box.scrollIntoView({ block: 'start' });
+  priceMargin();
+  const f = box.querySelector('[name=list_price]'); f.focus(); f.select();
+}
+function priceMargin() {
+  const f = document.querySelector('[data-form=pricesave]'); if (!f) return;
+  const p = Number(f.list_price.value), c = Number(f.cost.value);
+  $('#pricemargin').textContent = p > 0 && c > 0 ? `Margin ${Math.round((p - c) / p * 100)}% · ${money(p - c)} each` : '';
+}
+document.addEventListener('input', e => { if (e.target.closest('[data-form=pricesave]')) priceMargin(); });
+Object.assign(ACT, { priceopen: d => priceOpen(d.id).catch(oops) });
+Object.assign(FORM, {
+  pricesave: async (f, form) => {
+    if (!(Number(f.list_price) >= 0) || f.list_price === '') { $('#priceerr').textContent = 'Type the price.'; return; }
+    try { const it = await PATCH('/items/' + form.dataset.id, { list_price: f.list_price, cost: f.cost }); toast(`Saved: ${money(it.list_price)}`); refresh(); } catch (e) { $('#priceerr').textContent = e.message; }
+  }
+});
+
 // ---------- Inventory adjustments: change the count on hand during the year, with why ----------
 const ADJ_REASONS = { damaged: 'Damaged', lost: 'Lost or missing', found: 'Found', shop_use: 'Used in the shop', supplier_return: 'Sent back to the supplier', correction: 'Count was wrong', other: 'Other' };
 async function adjOpen(id) {
@@ -910,8 +941,8 @@ Object.assign(ACT, {
 const invRows = list => list.map(i => {
   const low = i.reorder_at > 0 && i.on_hand <= i.reorder_at;
   return `<a href="#" data-act="${isMgr() ? 'itemedit' : 'noop'}" data-id="${i.id}" class="${low ? 'c-r' : i.category === 'equipment' ? 'c-g' : 'c-b'}"><b>${i.part_no ? `<span class="mono">${esc(i.part_no)}</span> · ` : ''}${esc([i.brand, i.description].filter(Boolean).join(' '))}</b>
-    <span>${money(i.list_price)}${low ? ' · <b>reorder</b>' : ''}${i.taxable ? '' : ' · no tax'}</span>${supersedeHtml(i, app.cache.invQ || '')}
-    <span class="itembtns"><button class="sm onhandbtn" data-act="adjopen" data-id="${i.id}" title="Tap to adjust the count"><b>${Number(i.on_hand)}</b> on hand</button><button class="sm" data-act="adjopen" data-id="${i.id}">± Adjust count</button>
+    <span>${low ? '<b>reorder</b>' : ''}${low && !i.taxable ? ' · ' : ''}${i.taxable ? '' : 'no tax'}</span>${supersedeHtml(i, app.cache.invQ || '')}
+    <span class="itembtns"><button class="sm onhandbtn pricebtn" data-act="priceopen" data-id="${i.id}" title="${isMgr() ? 'Tap to change the price' : 'Price'}"><b>${money(i.list_price)}</b> price</button><button class="sm onhandbtn" data-act="adjopen" data-id="${i.id}" title="Tap to adjust the count"><b>${Number(i.on_hand)}</b> on hand</button><button class="sm" data-act="adjopen" data-id="${i.id}">± Adjust count</button>
     <button class="sm labeladd" data-act="labeladd" data-id="${i.id}" data-n="${esc([i.part_no, i.brand, i.description].filter(Boolean).join(' · '))}" data-qty="${Math.max(1, Math.round(Number(i.on_hand)) || 1)}">🏷 Label</button></span></a>`;
 }).join('') || '<p class="empty">No items found.</p>';
 
