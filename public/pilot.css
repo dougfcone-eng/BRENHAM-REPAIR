@@ -89,7 +89,7 @@ body.practice header{background:#3a2412}
 .ytog{display:flex;align-items:center;cursor:pointer;margin:0}
 .ytog input{position:absolute;opacity:0;width:1px;height:1px}
 .ytog span{display:flex;align-items:center;justify-content:center;min-width:72px;height:100%;min-height:64px;border:2px dashed var(--line);border-radius:12px;font:700 30px Outfit,sans-serif;color:var(--mut);background:var(--card)}
-.ytog input:checked+span{background:var(--cp);border:2px solid var(--cp);color:#fff}
+.ytog input:checked+span{background:#FFD400;border:2px solid #D4A900;color:#222}
 .ytog input:focus-visible+span{outline:3px solid var(--cb)}
 .tagrow .tagin{margin-top:0}
 
