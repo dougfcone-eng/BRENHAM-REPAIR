@@ -4,7 +4,7 @@
 
 const PAY = {
   cash: ['Cash', 'c-g'], check: ['Check', 'c-b'], card: ['Card', 'c-p'], account: ['Charge to account', 'c-o'],
-  ach: ['ACH / bank transfer', 'c-n'], finance: ['Lender financing', 'c-y'], shopcheck: ['Shop check', 'c-b']
+  ach: ['ACH / bank transfer', 'c-n'], finance: ['Lender financing', 'c-y'], shopcheck: ['Shop check', 'c-b'], checkhold: ['Refund after their check clears', 'c-y']
 };
 const SALE_ST = { open: ['Not finished', 'c-o'], paid: ['Paid', 'c-g'], void: ['Voided', 'c-n'], converted: ['Made into invoice', 'c-n'] };
 // Estimates and sales orders live on the same screen as a sale until Make it an invoice
@@ -50,8 +50,15 @@ async function pageReturn(id) {
         <p class="hint" style="margin-top:0">Find the sale it was bought on: type the receipt number (S-1234 or 1234), the customer's name or phone, a part number or a serial number.</p>
         <label>Find the sale<input id="retq" autocomplete="off" placeholder="Receipt #, name, phone, part # or serial" enterkeyhint="search"></label>
         <div id="retres" class="list" style="margin-top:8px"></div>
-        <p class="hint">No receipt and can't find the sale? Ask a manager.</p></div>`);
+        <p class="hint">No receipt and can't find the sale? Ask a manager.</p></div>
+      <div id="retholds"></div>`);
     $('#retq').focus();
+    const holds = await GET('/refund-holds');
+    $('#retholds').innerHTML = holds.length ? `<div class="panel" style="max-width:760px;margin-top:16px;border-left:6px solid var(--cy)"><h3>Refunds waiting for a check to clear (${holds.length})</h3>
+      <p class="hint" style="margin-top:0">They paid by check. When the bank shows the check cleared, give the money back here.</p>
+      ${holds.map(h => `<div class="holdrow"><div><b>${esc(h.customer_name || 'Walk-in')} · ${money(h.amount)}</b><br><small><a href="#/sale/${h.sale_id}">R-${h.number}</a> from <a href="#/sale/${h.from_id}">S-${h.from_number}</a>${h.their_check ? ' · their check #' + esc(h.their_check) : ''} · returned ${fmtDate(h.created_at)} (${daysSince(h.created_at)} days ago) · ${esc(h.return_reason)}</small></div>
+        <form data-form="holdrelease" data-id="${h.id}" class="holdform"><select name="how" aria-label="How to give it back"><option value="cash">Cash from the drawer</option><option value="shopcheck">Shop check</option></select>
+          <input name="check_no" placeholder="Shop check #" inputmode="numeric" aria-label="Shop check number"><button class="pri">Check cleared: give it back</button></form></div>`).join('')}</div>` : '';
     return;
   }
   loading('#/sales');
@@ -60,7 +67,8 @@ async function pageReturn(id) {
   app.cache.retSale = s;
   const lines = s.lines.map(l => ({ ...l, left: r2(l.qty - (l.returned_qty || 0)) }));
   const paidBy = [...new Set(s.payments.filter(p => p.amount > 0).map(p => p.method))];
-  const firstHow = paidBy.includes('card') ? 'card' : paidBy.includes('account') && s.customer_owed > 0 ? 'account' : 'cash';
+  const ways = s.refund_ways || [];
+  const firstHow = ways[0] || '';
   const REASONS = ['Wrong part', "Didn't need it", 'Defective / did not work', 'Customer changed their mind', 'Charged by mistake', 'Other'];
   frame('#/sales', `${salesNav('#/return')}
     <form data-form="doreturn" data-id="${s.id}" class="retform">
@@ -80,9 +88,17 @@ async function pageReturn(id) {
         <label>Note (optional, or what "Other" means)<input name="note" maxlength="200"></label></div>
       <div class="panel"><h3>3. How the money goes back</h3>
         <div id="rettotal" class="due c-r">Refund $0.00</div>
-        <div class="status-btns">
-          ${[['cash', '💵 Cash from the drawer'], ['card', `💳 Back on the card (${cardCo()} machine)`], ['shopcheck', '📝 Shop check'], ...(s.customer_id ? [['account', `Take it off their account${s.customer_owed > 0 ? ` (owes ${money(s.customer_owed)})` : ' (owes nothing now)'}`]] : [])]
-            .map(([k, t]) => `<label class="chk rethow ${PAY[k === 'account' ? 'account' : k][1]}"><input type="radio" name="how" value="${k}" ${k === firstHow ? 'checked' : ''} required> ${t}</label>`).join('')}</div>
+        ${(() => {
+          const ALL = [['cash', '💵 Cash from the drawer'], ['card', `💳 Back on their card (${cardCo()} machine)`], ['account', `Take it off their account${s.customer_owed > 0 ? ` (owes ${money(s.customer_owed)})` : ' (owes nothing now)'}`],
+            ['checkhold', '📝 They paid by check: give it back after the check clears'], ['shopcheck', '📝 Shop check']];
+          const opt = ([k, t]) => `<label class="chk rethow ${PAY[k][1]}"><input type="radio" name="how" value="${k}" ${k === firstHow ? 'checked' : ''} required> ${t}</label>`;
+          const others = ALL.filter(([k]) => !ways.includes(k) && !(k === 'account' && !s.customer_id));
+          return `<div class="status-btns">${ALL.filter(([k]) => ways.includes(k)).map(opt).join('') || '<p class="mut">This sale has no payment to give back.</p>'}</div>
+            <p class="hint">The money goes back the way they paid: cash only if they paid cash, back on their card, off their account, or after their check clears.</p>
+            ${isMgr() && others.length ? `<details class="retother"><summary>Manager: give it back another way</summary>
+              <label class="chk"><input type="checkbox" name="override"> I'm a manager and it goes back another way (noted in the activity log)</label>
+              <div class="status-btns">${others.map(opt).join('')}</div></details>` : ''}`;
+        })()}
         <div id="rethowmore"></div>
         <p class="hint">Paid by: <b>${s.payments.filter(p => p.amount > 0).map(p => PAY[p.method][0]).join(' + ')}</b>. Give it back the same way when you can.</p>
         <p class="err" id="reterr"></p>
@@ -108,7 +124,8 @@ function retCalc() {
   $('#rethowmore').innerHTML = how === 'card' ? `<div class="warn c-p"><b>Run a refund of ${money(r2(total))} on the ${cardCo()} machine</b> (not a sale). When it's approved, type the approval number.</div><label>${cardCo()} approval or receipt # (optional)<input name="ref" autocomplete="off"></label><p class="hint">Never type the card number.</p>`
     : how === 'shopcheck' ? `<label>Number of the check you're writing<input name="check_no" inputmode="numeric" required></label>`
     : how === 'cash' ? `<div class="warn c-g">Give <b>${money(r2(total))}</b> cash from the drawer. It comes off the cash at the close of day.</div>`
-    : how === 'account' ? `<div class="warn c-o">It comes off what they owe on account, oldest charges first.</div>` : '';
+    : how === 'account' ? `<div class="warn c-o">It comes off what they owe on account, oldest charges first.</div>`
+    : how === 'checkhold' ? `<div class="warn c-y"><b>Don't give money back today.</b> The items come back now. The ${money(r2(total))} waits under <b>Sales, Returns</b> until their check clears, then you give it back from there.</div>` : '';
 }
 document.addEventListener('input', e => { if (e.target.classList.contains('retqty')) retCalc(); });
 document.addEventListener('change', e => { if (e.target.name === 'how' && e.target.closest('.retform')) retCalc(); });
@@ -129,6 +146,9 @@ Object.assign(ACT, {
   retall: (d, el) => { for (const s of app.cache.retSale.lines) { const i = document.querySelector(`.retqty[data-id="${s.id}"]`); if (i) i.value = el.checked ? r2(s.qty - (s.returned_qty || 0)) : 0; } retCalc(); }
 });
 Object.assign(FORM, {
+  holdrelease: async (f, form) => {
+    try { await POST(`/refund-holds/${form.dataset.id}/release`, f); toast(f.how === 'cash' ? 'Done: give the cash back from the drawer' : 'Done: shop check noted'); refresh(); } catch (e) { oops(e); }
+  },
   doreturn: async (f, form) => {
     const s = app.cache.retSale;
     const lines = s.lines.filter(l => Number(f['q' + l.id]) > 0).map(l => ({ line_id: l.id, qty: Number(f['q' + l.id]), restock: !!f['s' + l.id] }));
@@ -137,7 +157,7 @@ Object.assign(FORM, {
     const reason = [f.reason, f.note].filter(x => x && x.trim()).join(': ');
     const btn = form.querySelector('button.pri'); btn.disabled = true;
     try {
-      const r = await POST(`/sales/${s.id}/return`, { lines, reason, how: f.how, ref: f.ref, check_no: f.check_no });
+      const r = await POST(`/sales/${s.id}/return`, { lines, reason, how: f.how, ref: f.ref, check_no: f.check_no, override: !!f.override });
       toast(`Return R-${r.number} done`);
       location.hash = '#/sale/' + r.id;
     } catch (e) { err.textContent = e.message; btn.disabled = false; }
@@ -306,7 +326,7 @@ function renderSale(s, payWith) {
         <button data-act="printreceipt">Print ${docLow}</button><button data-act="sendreceipt">Email or text ${docLow}</button></div></div>` : ''}
     ${s.kind === 'return' ? `<div class="warn c-r" style="font-size:18px"><b>Return: ${money(-s.total)} given back</b> ${fmtWhen(s.paid_at)}
         ${s.return_of_sale ? ` · from <a href="#/sale/${s.return_of_sale.id}">S-${s.return_of_sale.number}</a>` : ''}<br>
-        ${s.payments.map(p => `${p.method === 'account' ? 'Taken off their account' : 'Refunded by ' + PAY[p.method][0].toLowerCase()} <b>${money(-p.amount)}</b>${p.check_no ? ' · check #' + esc(p.check_no) : ''}${p.ref && p.method === 'card' ? ' · ' + esc(p.ref) : ''}`).join('<br>')}
+        ${s.payments.map(p => `${p.method === 'checkhold' ? '<b>Waiting for their check to clear</b> before giving back' : p.method === 'account' ? 'Taken off their account' : 'Refunded by ' + PAY[p.method][0].toLowerCase()} <b>${money(-p.amount)}</b>${p.method === 'checkhold' ? ' · <a href="#/return">give it back when it clears</a>' : ''}${p.check_no ? ' · check #' + esc(p.check_no) : ''}${p.ref && p.method === 'card' ? ' · ' + esc(p.ref) : ''}`).join('<br>')}
         <br>Why: ${esc(s.return_reason)}
         <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="pri" data-act="printreceipt">Print return receipt</button><button data-act="sendreceipt">Email or text it</button></div></div>`
     : s.status === 'paid' ? (() => {

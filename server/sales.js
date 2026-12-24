@@ -12,7 +12,7 @@ const LOCAL_DATE = col => `(${col} AT TIME ZONE '${TZ}')::date`;
 const cents = n => Math.round(Number(n || 0) * 100) / 100;
 
 const METHODS = ['cash', 'check', 'card', 'account', 'ach', 'finance'];
-const METHOD_NAMES = { cash: 'Cash', check: 'Check', card: 'Card', account: 'Charged to account', ach: 'ACH / bank transfer', finance: 'Lender financing', shopcheck: 'Shop check', credit: 'Return credit' };
+const METHOD_NAMES = { cash: 'Cash', check: 'Check', card: 'Card', account: 'Charged to account', ach: 'ACH / bank transfer', finance: 'Lender financing', shopcheck: 'Shop check', credit: 'Return credit', checkhold: 'Refund waiting for their check to clear' };
 const LINE_KINDS = ['equipment', 'part', 'accessory', 'service', 'labor', 'fee'];
 const CATEGORIES = ['equipment', 'part', 'accessory', 'service'];
 
@@ -165,6 +165,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
         WHERE r.return_of=$1 AND r.status='paid' AND l.return_of IS NOT NULL GROUP BY l.return_of`, [id]);
       for (const l of s.lines) l.returned_qty = (back.find(b => b.line_id === l.id) || {}).qty || 0;
     } else for (const l of s.lines) l.returned_qty = 0;
+    s.refund_ways = refundWays([...new Set(s.payments.filter(p => p.amount > 0).map(p => p.method))]);
     if (s.return_of) s.return_of_sale = (await q('SELECT id, number, paid_at FROM sales WHERE id=$1', [s.return_of]))[0] || null;
     return s;
   }
@@ -184,6 +185,17 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     const tax = s.tax_mode === 'tax' ? cents(taxableSub * s.tax_rate / 100) : 0;
     await c.query('UPDATE sales SET subtotal=$2, taxable_sub=$3, tax=$4, total=$5 WHERE id=$1',
       [id, subtotal, taxableSub, tax, cents(subtotal + tax)]);
+  }
+
+  // How the money may go back, from how the sale was paid
+  function refundWays(paidBy) {
+    const w = [];
+    if (paidBy.includes('cash')) w.push('cash');
+    if (paidBy.includes('card')) w.push('card');
+    if (paidBy.includes('account')) w.push('account');
+    if (paidBy.includes('check')) w.push('checkhold');
+    if (paidBy.includes('ach') || paidBy.includes('finance')) w.push('shopcheck');
+    return w;
   }
 
   async function openSale(c, id) {
@@ -683,7 +695,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     const reason = str(b.reason, 300);
     if (!reason) throw new Bad('Pick or type why it is coming back.');
     const how = b.how;
-    if (!['cash', 'card', 'shopcheck', 'account'].includes(how)) throw new Bad('Pick how the money goes back.');
+    if (!['cash', 'card', 'shopcheck', 'account', 'checkhold'].includes(how)) throw new Bad('Pick how the money goes back.');
     const ref = how === 'card' ? noCardNumbers(str(b.ref, 60)) : str(b.ref, 60);
     const checkNo = str(b.check_no, 30);
     if (how === 'shopcheck' && !checkNo) throw new Bad('Type the number of the check you are writing.');
@@ -692,6 +704,14 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       const s = (await c.query('SELECT * FROM sales WHERE id=$1 FOR UPDATE', [id])).rows[0];
       if (!s) throw new Bad('Sale not found.', 404);
       if (s.kind !== 'sale' || s.status !== 'paid') throw new Bad('Only a paid sale can be returned.');
+      // The money goes back the way it was paid: cash only for cash, back on the card, off the account,
+      // and for a check only after the check clears. A manager can choose another way (noted in the log).
+      const paidBy = (await c.query('SELECT DISTINCT method FROM payments WHERE sale_id=$1 AND amount > 0', [id])).rows.map(x => x.method);
+      const ok = refundWays(paidBy);
+      if (!ok.includes(how)) {
+        if (!['manager', 'owner'].includes(req.staff.role)) throw new Bad(`This sale was paid by ${paidBy.map(m => METHOD_NAMES[m]).join(' and ')}. The money goes back the same way. Ask a manager for anything else.`, 403);
+        if (!b.override) throw new Bad('Tick "Manager: give it back another way" to do this.');
+      }
       const lines = (await c.query('SELECT * FROM sale_lines WHERE sale_id=$1', [id])).rows;
       const back = (await c.query(`SELECT l.return_of AS line_id, -sum(l.qty) AS qty FROM sale_lines l JOIN sales r ON r.id = l.sale_id
         WHERE r.return_of=$1 AND r.status='paid' AND l.return_of IS NOT NULL GROUP BY l.return_of`, [id])).rows;
@@ -736,6 +756,9 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
         }
         await c.query(`INSERT INTO payments(sale_id, method, amount, status, received_on, received_amount, settled_method, ref, created_by)
           VALUES ($1,'account',$2,'received',CURRENT_DATE,$2,'credit','Taken off their account',$3)`, [rid, -amt, req.staff.id]);
+      } else if (how === 'checkhold') {
+        // Paid by check: hold the refund until their check clears, then give it back from the Returns screen
+        await c.query("INSERT INTO payments(sale_id, method, amount, status, ref, created_by) VALUES ($1,'checkhold',$2,'pending',$3,$4)", [rid, -amt, 'Waiting for their check to clear', req.staff.id]);
       } else {
         await c.query('INSERT INTO payments(sale_id, method, amount, check_no, ref, created_by) VALUES ($1,$2,$3,$4,$5,$6)', [rid, how, -amt, checkNo, ref, req.staff.id]);
       }
@@ -751,8 +774,33 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       await c.query("UPDATE sales SET status='paid', paid_at=now() WHERE id=$1", [rid]);
     });
     const r2 = await loadSale(rid);
+    if (b.override) await log(req.staff.id, 'refund_override', `R-${r2.number}: given back by ${METHOD_NAMES[how]} instead of the way it was paid`);
     await log(req.staff.id, 'sale_return', `R-${r2.number} from S-${r2.return_of_sale.number}: ${(-r2.total).toFixed(2)} by ${METHOD_NAMES[how]} (${reason})`);
     res.json(r2);
+  }));
+
+  // Refunds waiting for a customer's check to clear
+  r.get('/refund-holds', counter, wrap(async (_req, res) => {
+    res.json(await db.all(`SELECT p.id, -p.amount AS amount, p.created_at, s.id AS sale_id, s.number, s.return_reason, s.customer_id, c.name AS customer_name,
+        o.id AS from_id, o.number AS from_number, (SELECT string_agg(NULLIF(check_no, ''), ', ') FROM payments WHERE sale_id = o.id AND method = 'check') AS their_check
+      FROM payments p JOIN sales s ON s.id = p.sale_id LEFT JOIN customers c ON c.id = s.customer_id LEFT JOIN sales o ON o.id = s.return_of
+      WHERE p.method = 'checkhold' AND p.status = 'pending' ORDER BY p.created_at`));
+  }));
+  // Their check cleared: give the money back now, cash from the drawer or a shop check
+  r.post('/refund-holds/:id/release', counter, wrap(async (req, res) => {
+    const b = req.body || {};
+    const how = b.how;
+    if (!['cash', 'shopcheck'].includes(how)) throw new Bad('Pick cash or a shop check.');
+    const checkNo = str(b.check_no, 30);
+    if (how === 'shopcheck' && !checkNo) throw new Bad('Type the number of the check you are writing.');
+    const p = await db.one("SELECT * FROM payments WHERE id=$1 AND method='checkhold' AND status='pending'", [Number(req.params.id)]);
+    if (!p) throw new Bad('That refund was already given back.', 404);
+    const held = new Date(p.created_at).toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric' });
+    // It counts on today's close of day
+    await db.q("UPDATE payments SET method=$2, status='received', check_no=$3, ref=$4, created_at=now(), created_by=$5 WHERE id=$1",
+      [p.id, how, checkNo, `Held from ${held} until their check cleared`, req.staff.id]);
+    await log(req.staff.id, 'refund_released', `Payment ${p.id}: ${(-p.amount).toFixed(2)} by ${METHOD_NAMES[how]}`);
+    res.json({ ok: true });
   }));
 
   // ---------- Money still coming: charge accounts and lenders ----------

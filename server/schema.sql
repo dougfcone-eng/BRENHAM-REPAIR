@@ -749,7 +749,7 @@ DO $$ BEGIN
   ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_amount_check;
   ALTER TABLE payments ADD CONSTRAINT payments_amount_check CHECK (amount <> 0);
   ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_method_check;
-  ALTER TABLE payments ADD CONSTRAINT payments_method_check CHECK (method IN ('cash','check','card','account','ach','finance','shopcheck'));
+  ALTER TABLE payments ADD CONSTRAINT payments_method_check CHECK (method IN ('cash','check','card','account','ach','finance','shopcheck','checkhold'));
 END $$;
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS return_of integer REFERENCES sales(id) ON DELETE SET NULL;
 ALTER TABLE sales ADD COLUMN IF NOT EXISTS return_reason text NOT NULL DEFAULT '';

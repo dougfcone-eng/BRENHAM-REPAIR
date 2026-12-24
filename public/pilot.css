@@ -374,3 +374,7 @@ td.ed:focus{outline-offset:-3px;background:#eefbea}
 .retreason,.rethow{border:2px solid var(--c,var(--line));border-radius:10px;padding:10px 12px;margin:0;background:var(--ct,#fff);flex:1 1 200px}
 .retform .status-btns{display:flex;flex-direction:column;gap:6px}
 .retform .status-btns .rethow{flex:none;min-height:0;height:auto}
+.retother{margin-top:10px;border:1px dashed var(--line);border-radius:10px;padding:8px 10px}
+.holdrow{display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.holdform{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.holdform select,.holdform input{width:auto;min-width:120px}

@@ -9,7 +9,7 @@ const money = n => '$' + Number(n || 0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))
 const fmtPhone = p => (p && p.length === 10 ? `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}` : p || '');
 const fmtWhen = d => (d ? new Date(d).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 const fmtDate = d => (d ? new Date(String(d).length === 10 ? d + 'T12:00:00' : d).toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric' }) : '');
-const PAY = { cash: 'Cash', check: 'Check', card: 'Card', account: 'Charged to account', ach: 'ACH / bank transfer', finance: 'Lender financing', shopcheck: 'Shop check' };
+const PAY = { cash: 'Cash', check: 'Check', card: 'Card', account: 'Charged to account', ach: 'ACH / bank transfer', finance: 'Lender financing', shopcheck: 'Shop check', checkhold: 'Refund after your check clears' };
 
 function make(title, draw) {
   return new Promise((resolve, reject) => {
@@ -120,7 +120,7 @@ function drawReceipt(doc, s, shop, signature) {
     row(doc, s.tax_mode === 'tax' ? `Sales tax ${Number(s.tax_rate)}%` : s.tax_mode === 'ag' ? `No sales tax: Ag/Timber ${s.ag_number}` : `No sales tax: ${s.exempt_note}`, money(s.tax));
     row(doc, 'Total', money(s.total), { bold: true, size: 13, line: true });
     for (const p of s.payments) {
-      if (p.amount < 0) { row(doc, p.method === 'account' ? 'Taken off your account' : `Refunded: ${PAY[p.method]}${p.check_no ? ' #' + p.check_no : ''}`, money(-p.amount)); continue; }
+      if (p.amount < 0) { row(doc, p.method === 'checkhold' && p.status === 'pending' ? 'Refund: given back once your check clears' : p.method === 'account' ? 'Taken off your account' : `Refunded: ${PAY[p.method]}${p.check_no ? ' #' + p.check_no : ''}`, money(-p.amount)); continue; }
       row(doc, `${PAY[p.method]}${p.check_no ? ' #' + p.check_no : ''}${p.lender ? ' · ' + p.lender : ''}${p.method === 'account' ? ' (to pay later)' : ''}`, money(p.amount));
       if (p.method === 'cash' && p.tendered > p.amount) row(doc, `Cash handed ${money(p.tendered)} · change`, money(p.tendered - p.amount));
     }
