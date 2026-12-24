@@ -19,5 +19,8 @@
     "pg": "^8.13.1",
     "fflate": "^0.8.4",
     "read-excel-file": "^9.3.32"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4"
   }
 }
