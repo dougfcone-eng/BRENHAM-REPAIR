@@ -62,6 +62,19 @@ document.addEventListener('change', async e => {
 // ---------- Typing in a cell: tap it, type, then Enter or tap away to save (Esc puts it back) ----------
 const dval = d => (d ? String(d).slice(0, 10) : '');
 // Attributes for an editable cell; nothing when this person can't change it
+// A cell that saves with PATCH to url as { f: value }
+const edp = (url, f, type, v, can = true, cls = '') => (can ? ` class="ed ${cls}" data-edit="patch" data-url="${url}" data-id="1" data-f="${f}" data-type="${type}" data-v="${esc(v == null ? '' : String(v))}"` : (cls ? ` class="${cls}"` : ''));
+// A pulldown or checkbox in a sheet that saves with PATCH to its data-url
+document.addEventListener('change', async e => {
+  const el = e.target.closest('.sheetpick');
+  if (!el) return;
+  try { await PATCH(el.dataset.url, { [el.dataset.f]: el.type === 'checkbox' ? el.checked : el.value }); toast('Saved'); } catch (er) { oops(er); }
+  refresh();
+});
+// Boxes or a sheet: each person picks, per screen, and it's saved for them
+const viewOf = k => (((app.prefs || {}).views || {})[k]) || 'cards';
+const viewSwitch = k => `<div class="viewsw noprint" role="group" aria-label="How to show this"><button data-act="viewset" data-k="${k}" data-v="cards" aria-pressed="${viewOf(k) === 'cards'}">▦ Boxes</button><button data-act="viewset" data-k="${k}" data-v="sheet" aria-pressed="${viewOf(k) === 'sheet'}">☰ Sheet</button></div>`;
+Object.assign(ACT, { viewset: async d => { await prefsSave({ views: { ...((app.prefs || {}).views || {}), [d.k]: d.v } }); refresh(); } });
 const ed = (kind, id, f, type, v, can = true, cls = '') => (can && id
   ? ` class="ed ${cls}" data-edit="${kind}" data-id="${id}" data-f="${f}" data-type="${type}" data-v="${esc(v == null ? '' : String(v))}"`
   : (cls ? ` class="${cls}"` : ''));
@@ -76,7 +89,11 @@ document.addEventListener('click', e => {
   const save = async keep => {
     if (done) return; done = true;
     if (!keep || inp.value.trim() === old) { refresh(); return; }
-    try { await POST(td.dataset.edit === 'trip' ? `/rental-trips/${td.dataset.id}/cell` : `/rentals/${td.dataset.id}/cell`, { f: td.dataset.f, v: inp.value.trim() }); toast('Saved'); } catch (er) { oops(er); }
+    try {
+      if (td.dataset.edit === 'patch') await PATCH(td.dataset.url, { [td.dataset.f]: inp.value.trim() });
+      else await POST(td.dataset.edit === 'trip' ? `/rental-trips/${td.dataset.id}/cell` : `/rentals/${td.dataset.id}/cell`, { f: td.dataset.f, v: inp.value.trim() });
+      toast('Saved');
+    } catch (er) { oops(er); }
     refresh();
   };
   inp.addEventListener('keydown', k => { if (k.key === 'Enter') { k.preventDefault(); save(true); } if (k.key === 'Escape') save(false); });
@@ -224,7 +241,7 @@ const colsFixed = key => (Object.keys(colW(key)).length ? 'fixedcols' : '');
 const thCells = (key, shown) => shown.map(c => { const w = colW(key)[c.k];
   return `<th data-k="${c.k}" class="mv${c.n ? ' n' : ''}${c.wait ? ' waith' : ''}" ${w ? `style="width:${w}px"` : ''}><span class="thl">${esc(c.label)}</span><span class="colgrip" aria-hidden="true"></span></th>`; }).join('');
 async function prefsSave(patch) {
-  try { app.prefs = await PUT('/my-prefs', { sheet_columns: (app.prefs || {}).sheet_columns || {}, sheet_widths: (app.prefs || {}).sheet_widths || {}, row_colors: (app.prefs || {}).row_colors || {}, ...patch }); } catch (e) { oops(e); }
+  try { app.prefs = await PUT('/my-prefs', { sheet_columns: (app.prefs || {}).sheet_columns || {}, sheet_widths: (app.prefs || {}).sheet_widths || {}, row_colors: (app.prefs || {}).row_colors || {}, views: (app.prefs || {}).views || {}, ...patch }); } catch (e) { oops(e); }
 }
 let colDrag = null;
 document.addEventListener('pointerdown', e => {

@@ -82,7 +82,9 @@ r.put('/my-prefs', wrap(async (req, res) => {
     .map(([k, m]) => [k, Object.fromEntries(Object.entries(m && typeof m === 'object' ? m : {}).filter(([c, w]) => /^[a-z_]{1,30}$/.test(c) && Number(w) >= 40 && Number(w) <= 900).slice(0, 60).map(([c, w]) => [c, Math.round(Number(w))]))]));
   // Each person's own row colors for the roles: { r1: '#EA9999' }
   const rowColors = Object.fromEntries(Object.entries(b.row_colors && typeof b.row_colors === 'object' ? b.row_colors : {}).filter(([k, c]) => /^r\d{1,2}$/.test(k) && /^#[0-9A-Fa-f]{6}$/.test(String(c))).slice(0, 12));
-  const v = { sheet_columns: cleanCols(b.sheet_columns), sheet_widths: widths, row_colors: rowColors };
+  // Boxes or sheet, per screen: { board: 'sheet', sale: 'cards' }
+  const views = Object.fromEntries(Object.entries(b.views && typeof b.views === 'object' ? b.views : {}).filter(([k, x]) => ['board', 'sale'].includes(k) && ['sheet', 'cards'].includes(x)));
+  const v = { sheet_columns: cleanCols(b.sheet_columns), sheet_widths: widths, row_colors: rowColors, views };
   await db.q('INSERT INTO staff_prefs(staff_id, value) VALUES ($1,$2) ON CONFLICT (staff_id) DO UPDATE SET value = EXCLUDED.value', [req.staff.id, JSON.stringify(v)]);
   res.json(v);
 }));
@@ -709,6 +711,19 @@ r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
   const x = machineExtras(b, cur);
   await db.q('UPDATE work_orders SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, hours=$6, use_type=$7, bar_pitch=$8, bar_gauge=$9 WHERE id=$1', [id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.hours, x.use_type, x.bar_pitch, x.bar_gauge]);
   if (cur.unit_id) await db.q('UPDATE units SET power=$2, bar_size=$3, bar_serial=$4, battery_serials=$5, use_type=$6, bar_pitch=$7, bar_gauge=$8 WHERE id=$1', [cur.unit_id, x.power, x.bar_size, x.bar_serial, x.battery_serials, x.use_type, x.bar_pitch, x.bar_gauge]);
+  {
+    // Other changes go in the repair's history too (what it was and what it is now)
+    const now = await db.one('SELECT * FROM work_orders WHERE id=$1', [id]);
+    const sv = v => (v instanceof Date ? v.toISOString().slice(0, 10) : v == null || v === '' ? '(blank)' : String(v).replace(/\.0+$/, ''));
+    const NAMES = { unit_text: 'Machine', serial: 'Serial', problem: 'Problem', work_done: 'Work done', promised_on: 'Promised date', estimate: 'Estimate', po_number: 'PO number', pickup: 'Pickup/delivery', pickup_note: 'Pickup note' };
+    for (const [k, label] of Object.entries(NAMES)) {
+      if (sv(cur[k]) !== sv(now[k])) await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'edit',$3)", [id, req.staff.id, `${label} changed from "${sv(cur[k]).slice(0, 200)}" to "${sv(now[k]).slice(0, 200)}"`]);
+    }
+    if ((cur.salesperson_id || null) !== (now.salesperson_id || null)) {
+      const sp = now.salesperson_id ? await db.one('SELECT name FROM staff WHERE id=$1', [now.salesperson_id]) : null;
+      await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'edit',$3)", [id, req.staff.id, sp ? `Salesperson: ${sp.name}` : 'Salesperson removed']);
+    }
+  }
   if (status !== cur.status) {
     await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",
       [id, req.staff.id, STATUS_NAMES[status] + (status === 'picked_up' ? ` (tag ${curLabel} is free again)` : '')]);

@@ -524,23 +524,81 @@ async function pageBoard(filter, sub) {
   let body;
   if (closed) {
     body = wos.length ? `<div class="list">${wos.map(w => `<a class="${STAT[w.status][1]}" href="#/repair/${w.id}"><b>#${w.number} · tag ${esc(w.tag_label)} · ${esc(w.customer_name)}</b><span>${esc(w.unit_text)} · ${STAT[w.status][0]} ${fmtDate(w.closed_at)}</span></a>`).join('')}</div>` : '<p class="empty">No closed repairs in the last 60 days.</p>';
+  } else if (viewOf('board') === 'sheet') {
+    body = boardSheet(filter === 'ready' ? wos.filter(w => w.status === 'ready') : wos);
   } else {
     body = boardHtml(wos, filter === 'ready' ? ['ready'] : BOARD, filter === 'ready' ? orders.filter(o => o.status === 'arrived') : orders);
   }
   frame('#/repairs', `<div class="bar"><h2>${closed ? 'Picked up (last 60 days)' : filter === 'ready' ? 'Ready for pickup' : 'Repair board'}</h2>
     <div class="subnav" style="margin:0"><a href="#/repairs" ${!filter ? 'aria-current="page"' : ''}>In the shop</a><a href="#/repairs/ready" ${filter === 'ready' ? 'aria-current="page"' : ''}>Ready</a><a href="#/repairs/closed" ${closed ? 'aria-current="page"' : ''}>Picked up</a></div>
     <a class="btnlink" href="#/orders" style="background:var(--ck);color:#fff;border-color:var(--ck)">Special orders or parts</a>
-    <a class="btnlink" href="#/checkin" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in</a></div>
+    <a class="btnlink" href="#/checkin" style="background:var(--y);color:#fff;border-color:var(--y)">+ Check in</a>${closed ? '' : viewSwitch('board')}</div>
     ${closed ? '' : `<label class="boardfind">Search the board: name, phone, tag, machine, serial, problem, mechanic or PO<input id="boardq" type="search" autocomplete="off" placeholder="Type what you're looking for" value="${esc(app.cache.boardQ || '')}"></label><p id="boardqn" class="hint"></p>`}
     ${body}`);
   if (!closed) boardFilter();
 }
+// ---------- The repair board as a sheet: one row per machine, tap a cell to change it ----------
+const PICKUP_OPT = { '': '', pickup: 'Pick up', deliver: 'Deliver', both: 'Pick up + deliver' };
+function boardCols() {
+  const W = w => `/work-orders/${w.id}`;
+  const staff = (app.staff || []).filter(x => x.active !== false);
+  const sel = (w, f, opts, cur, cls = '') => `<select class="sheetpick ${cls}" data-url="${W(w)}" data-f="${f}" aria-label="${f}">${Object.entries(opts).map(([k, v]) => `<option value="${esc(k)}" ${String(cur ?? '') === String(k) ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+  const people = Object.fromEntries([['', '(nobody)'], ...staff.map(x => [x.id, x.name])]);
+  const statusOpts = Object.fromEntries(BOARD.map(k => [k, STAT[k][0]]));
+  const C = (k, label, cell, sv, extra = {}) => ({ k, label, cell, sv, ...extra });
+  const late = w => w.promised_on && w.promised_on < today() && w.status !== 'ready';
+  return [
+    C('tag', 'Tag', w => `<td class="rtagc"><a href="#/repair/${w.id}" class="tagchip" style="--hc:var(--c${STAT[w.status][1].slice(2)})" title="Open the repair">${esc(w.tag_label)}</a></td>`, w => (w.tag_prefix || '') + String(w.tag).padStart(5, '0')),
+    C('status', 'Status', w => `<td class="rst ${STAT[w.status][1]}">${sel(w, 'status', statusOpts, w.status)}</td>`, w => BOARD.indexOf(w.status)),
+    C('customer', 'Customer', w => `<td><a href="#/repairs/customer/${w.customer_id}"><b>${esc(w.customer_name)}</b></a></td>`, w => w.customer_name.toLowerCase()),
+    C('phone', 'Phone', w => `<td style="white-space:nowrap">${w.customer_phone ? `<a href="tel:${esc(w.customer_phone)}">${esc(fmtPhone(w.customer_phone))}</a>` : ''}</td>`, w => w.customer_phone || ''),
+    C('machine', 'Machine', w => `<td${edp(W(w), 'unit_text', 'text', w.unit_text)}>${esc(w.unit_text)}</td>`, w => w.unit_text.toLowerCase()),
+    C('serial', 'Serial #', w => `<td${edp(W(w), 'serial', 'text', w.serial, true, 'mono')}>${esc(w.serial)}</td>`, w => w.serial),
+    C('problem', 'Problem', w => `<td${edp(W(w), 'problem', 'text', w.problem)}>${esc(w.problem)}</td>`, w => w.problem.toLowerCase()),
+    C('tech', 'Mechanic', w => `<td>${sel(w, 'tech_id', people, w.tech_id || '')}</td>`, w => (w.tech_name || 'zzz').toLowerCase()),
+    C('days', 'Days in', w => { const d = daysSince(w.created_at); return `<td class="n">${d}</td>`; }, w => -new Date(w.created_at), { n: 1 }),
+    C('promised', 'Promised', w => `<td${edp(W(w), 'promised_on', 'date', w.promised_on ? String(w.promised_on).slice(0, 10) : '', true, late(w) ? 'latecell' : '')}>${w.promised_on ? fmtDate(w.promised_on) : ''}</td>`, w => w.promised_on || '9999'),
+    C('po', 'PO #', w => `<td${edp(W(w), 'po_number', 'text', w.po_number)}>${esc(w.po_number || '')}</td>`, w => w.po_number || ''),
+    C('estfirst', 'Estimate first', w => `<td class="n"><input type="checkbox" class="sheetpick" data-url="${W(w)}" data-f="estimate_first" ${w.estimate_first ? 'checked' : ''} aria-label="Estimate first"></td>`, w => (w.estimate_first ? 0 : 1)),
+    C('estimate', 'Estimate $', w => `<td${edp(W(w), 'estimate', 'text', w.estimate == null ? '' : w.estimate, true, 'n')}>${w.estimate == null ? '' : money(w.estimate)}</td>`, w => Number(w.estimate) || 0, { n: 1 }),
+    C('pickup', 'Pickup / delivery', w => `<td>${sel(w, 'pickup', PICKUP_OPT, w.pickup || '')}</td>`, w => w.pickup || 'z'),
+    C('sales', 'Salesperson', w => `<td>${sel(w, 'salesperson_id', people, w.salesperson_id || '')}</td>`, w => (w.salesperson_name || 'zzz').toLowerCase(), { off: true }),
+    C('work', 'Work done', w => `<td${edp(W(w), 'work_done', 'text', w.work_done)}>${esc(w.work_done || '')}</td>`, w => (w.work_done || '').toLowerCase(), { off: true }),
+    C('warranty', 'Warranty', w => `<td>${w.claim_count ? '<span class="chip c-g">Warranty</span>' : ''}</td>`, w => -w.claim_count, { off: true })
+  ];
+}
+function boardSheet(wos) {
+  const key = 'repair_board';
+  const cols = boardCols();
+  (app.cache.colDefs = app.cache.colDefs || {})[key] = cols;
+  const shown = colsShown(key, cols);
+  const so = app.cache.boardSort || { k: 'days', dir: 1 };
+  const col = cols.find(c => c.k === so.k) || cols.find(c => c.k === 'days');
+  const list = [...wos].sort((a, b) => { const x = col.sv(a), y = col.sv(b); return (x < y ? -1 : x > y ? 1 : 0) * so.dir; });
+  const find = w => [w.tag_label, w.customer_name, w.unit_text, w.serial, w.problem, w.tech_name, w.po_number, fmtPhone(w.customer_phone || ''), w.customer_phone, '#' + w.number].filter(Boolean).join(' ').toLowerCase();
+  const th = thCells(key, shown).replace(/<th data-k="([a-z_]+)"([^>]*)><span class="thl">([^<]*)<\/span>/g, (m, k, rest, label) => `<th data-k="${k}"${rest}><span class="thl">${label}${so.k === k ? (so.dir > 0 ? ' ▲' : ' ▼') : ''}</span>`);
+  return `${colsPanel(key, cols)}
+    <div class="statkey">${BOARD.map(k => `<span class="chip ${STAT[k][1]}">${STAT[k][0]} <b>${wos.filter(w => w.status === k).length}</b></span>`).join('')}</div>
+    <div class="scroll"><table class="wtbl rsheet boardsheet ${colsFixed(key)}" data-colkey="${key}" data-sort="board" style="${colsWidth(key, shown, 0)}--sheethead:#2f6f3e" data-head="1"><thead><tr>${gearTh(key)}${th}</tr></thead><tbody>
+      ${list.map((w, i) => `<tr class="${i % 2 ? 'alt' : ''}" data-find="${esc(find(w))}"><td class="noprint" style="box-shadow:inset 6px 0 0 var(--c${STAT[w.status][1].slice(2)})"></td>${shown.map(c => c.cell(w)).join('')}</tr>`).join('') || '<tr><td colspan="20" class="mut">No machines in the shop.</td></tr>'}
+    </tbody></table></div>
+    <p class="hint">Tap a cell to type in it, or pick from a pulldown; it saves when you press Enter or tap away, and goes in the repair's history. Tap a heading to sort by it. Tap the tag to open the repair. ⚙ chooses the columns.</p>`;
+}
+// Tap a heading to sort (a drag to move the column doesn't sort)
+document.addEventListener('click', e => {
+  const th = e.target.closest('table[data-sort=board] thead th[data-k]');
+  if (!th || e.target.closest('.colgrip')) return;
+  const so = app.cache.boardSort || { k: 'days', dir: 1 };
+  app.cache.boardSort = { k: th.dataset.k, dir: so.k === th.dataset.k ? -so.dir : 1 };
+  refresh();
+});
+
 // Filter the board as they type (cards that don't match are hidden)
 function boardFilter() {
   const box = $('#boardq'); if (!box) return;
   const words = (app.cache.boardQ = box.value).toLowerCase().split(/\s+/).filter(Boolean);
   let shown = 0, all = 0;
-  document.querySelectorAll('.board .card[data-find]').forEach(c => { all++; const hit = words.every(w => c.dataset.find.includes(w)); c.hidden = !hit; if (hit) shown++; });
+  document.querySelectorAll('.board .card[data-find], .boardsheet tbody tr[data-find]').forEach(c => { all++; const hit = words.every(w => c.dataset.find.includes(w)); c.hidden = !hit; if (hit) shown++; });
   $('#boardqn').textContent = words.length ? `${shown} of ${all} machine${all === 1 ? '' : 's'} match.` : '';
 }
 document.addEventListener('input', e => { if (e.target.id === 'boardq') boardFilter(); });

@@ -333,3 +333,32 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .paysec button[aria-pressed=true]{outline:3px solid var(--c,#333);outline-offset:1px}
 @media (max-width:700px){.payhalves{grid-template-columns:1fr}}
 .paybtns.other button{background:#fff;border:2px solid var(--c,#999);border-radius:12px;font-size:16px}.cashgrid button:last-child{grid-column:1/-1}
+/* Boxes / Sheet switch, and the repair board sheet */
+.viewsw{display:inline-flex;border:2px solid var(--line);border-radius:10px;overflow:hidden}
+.viewsw button{border:0;border-radius:0;min-height:44px;padding:0 14px;background:var(--card);font-weight:700}
+.viewsw button[aria-pressed=true]{background:#2f6f3e;color:#fff}
+.boardsheet td select.sheetpick{min-height:38px;font-size:14px;width:100%;background:transparent;border:1px solid transparent;font-weight:inherit;color:inherit}
+.boardsheet td select.sheetpick:hover,.boardsheet td select.sheetpick:focus{border-color:var(--line);background:#fff}
+.boardsheet thead th[data-k]{cursor:pointer}
+.boardsheet td.latecell{color:var(--cr);font-weight:800}
+.boardsheet input[type=checkbox]{width:22px;height:22px}
+.statkey{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+.statkey .chip{font-size:14px}
+.salesheet td.ed{cursor:text}
+.salesheet .sumrow td{background:var(--cnt);border-top:2px solid #2f6f3e}
+.newline{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:8px;padding:10px;border:2px dashed #2f6f3e;border-radius:10px;background:#f3f8f3}
+.newline>b{align-self:center;color:#2f6f3e}
+.newline label{margin:0;flex:1 1 150px}
+.newline label.grow{flex:3 1 220px}
+.newline label.nsm{flex:0 1 90px}
+.newline button{min-height:48px}
+.grid2.sheetmode{grid-template-columns:1fr}
+.sheetmode>div:last-child{display:grid;grid-template-columns:minmax(280px,1fr) minmax(0,1.7fr);grid-auto-flow:dense;gap:16px;align-items:start}
+.sheetmode .paypanel{grid-column:2;grid-row:span 6}
+@media (max-width:900px){.sheetmode>div:last-child{grid-template-columns:1fr}.sheetmode .paypanel{grid-column:auto;grid-row:auto}}
+.sheetmode>div:last-child>.panel{margin-top:0!important}
+.boardsheet td.rst select{min-width:150px}
+.boardsheet td select.sheetpick{min-width:130px}
+.boardsheet td[data-f=problem]{min-width:220px}
+.boardsheet td[data-f=unit_text]{min-width:150px}
+.salesheet td[data-f=description]{min-width:220px}

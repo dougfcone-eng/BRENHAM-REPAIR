@@ -93,6 +93,75 @@ async function pageSale(id) {
   renderSale(s);
 }
 
+// ---------- Checkout as a sheet: one row per line, tap a cell to change it, type new lines in the last row ----------
+function saleCols(s, open) {
+  const U = l => `/sale-lines/${l.id}`;
+  const first = esc((s.customer_name || '').split(' ')[0]);
+  const C = (k, label, cell, extra = {}) => ({ k, label, cell, ...extra });
+  return [
+    C('part', 'Part #', l => `<td class="mono">${esc(l.part_no || '')}</td>`),
+    C('desc', 'Description', l => `<td${edp(U(l), 'description', 'text', l.description, open)}>${esc(l.description)}${l.kind === 'equipment' && !l.serial && open ? ' <small class="late">type the serial →</small>' : ''}</td>`),
+    C('kind', 'Kind', l => `<td>${LINE_KIND[l.kind] || ''}</td>`, { off: true }),
+    C('serial', 'Serial #', l => `<td${edp(U(l), 'serial', 'text', l.serial, open, 'mono')}>${esc(l.serial || '')}</td>`),
+    C('qty', 'Qty', l => `<td${edp(U(l), 'qty', 'hours', l.qty, open, 'n')}>${l.qty}</td>`, { n: 1 }),
+    C('price', 'Price each', l => `<td${edp(U(l), 'price', 'hours', l.price.toFixed(2), open, 'n')}>${money(l.price)}${l.list_price > l.price ? `<br><small class="mut">list ${money(l.list_price)}</small>` : ''}</td>`, { n: 1 }),
+    C('list', 'List price', l => `<td class="n">${money(l.list_price)}</td>`, { n: 1, off: true }),
+    C('saved', 'Saved price', l => `<td>${l.item_id && s.customer_id ? (l.saved_price != null && Math.abs(l.saved_price - l.price) < 0.005
+      ? `<small class="savedprice">★ ${first}'s price</small>${open ? ` <button class="sm linkbtn" data-act="priceclear" data-id="${l.id}">Remove</button>` : ''}`
+      : open ? `<button class="sm" data-act="pricesave" data-id="${l.id}">★ Save for ${first}</button>` : '') : ''}</td>`, { off: true }),
+    C('tax', 'Tax', l => `<td class="n"><input type="checkbox" class="sheetpick" data-url="${U(l)}" data-f="taxable" ${l.taxable ? 'checked' : ''} ${open ? '' : 'disabled'} aria-label="Taxable"></td>`),
+    C('total', 'Total', l => `<td class="n"><b>${money(l.qty * l.price)}</b></td>`, { n: 1 })
+  ];
+}
+function saleSheet(s, open) {
+  const key = 'sale_lines';
+  const cols = saleCols(s, open);
+  (app.cache.colDefs = app.cache.colDefs || {})[key] = cols;
+  const shown = colsShown(key, cols);
+  const total = s.lines.reduce((t, l) => t + l.qty * l.price, 0);
+  return `${colsPanel(key, cols)}
+    <div class="scroll"><table class="wtbl rsheet salesheet ${colsFixed(key)}" data-colkey="${key}" style="${colsWidth(key, shown, open ? 50 : 0)}--sheethead:#2f6f3e" data-head="1"><thead><tr>${gearTh(key)}${thCells(key, shown)}${open ? '<th class="noprint"></th>' : ''}</tr></thead><tbody>
+      ${s.lines.map((l, i) => `<tr class="${i % 2 ? 'alt' : ''}"><td class="noprint mut" style="text-align:center">${i + 1}</td>${shown.map(c => c.cell(l)).join('')}${open ? `<td class="noprint"><button class="sm" data-act="saleline-del" data-id="${l.id}" aria-label="Remove line ${i + 1}">✕</button></td>` : ''}</tr>`).join('')}
+      ${s.lines.length ? '' : `<tr><td></td><td colspan="${shown.length + 1}" class="mut">Nothing on the sale yet.</td></tr>`}
+      <tr class="sumrow"><td></td><td colspan="${shown.length - 1}" class="n"><b>Subtotal</b></td><td class="n"><b>${money(total)}</b></td>${open ? '<td></td>' : ''}</tr>
+    </tbody></table></div>
+    ${open ? `<form class="newline noprint" data-form="sheetline" autocomplete="off">
+      <b>New line</b>
+      <label>Part # or barcode<input name="part_no" id="nrpart" autocapitalize="characters" enterkeyhint="next" placeholder="Scan or type"></label>
+      <label class="grow">Description (if it's not in inventory)<input name="description" id="nrdesc"></label>
+      <label class="nsm">Qty<input name="qty" inputmode="decimal" value="1"></label>
+      <label class="nsm">Price each<input name="price" inputmode="decimal" placeholder="List"></label>
+      <button class="pri">Add</button>
+      <p class="hint" id="nrmsg" style="flex-basis:100%;margin:0">Scan or type a part number and press Enter: it comes in at list price (or the customer's saved price). Not in inventory? Type a description and price too.</p></form>` : ''}
+    <p class="hint">Tap a cell to change it; Enter or tap away saves. ⚙ chooses the columns.</p>`;
+}
+// Add a line from the New line row: a part # in inventory comes in from there; anything else needs a description and price
+async function sheetLineAdd(f) {
+  const s = app.cache.sale;
+  const msg = $('#nrmsg');
+  const part = (f.part_no || '').trim(), qty = Number(f.qty) || 1;
+  try {
+    let it = null;
+    if (part) {
+      const hits = await GET('/items?q=' + encodeURIComponent(part));
+      const P = part.toLowerCase();
+      it = hits.find(i => (i.part_no || '').toLowerCase() === P || (i.barcode || '').toLowerCase() === P) || (hits.length === 1 && !f.description ? hits[0] : null);
+    }
+    let out;
+    if (it) {
+      out = await POST(`/sales/${s.id}/lines`, { item_id: it.id });
+      const l = out.lines.filter(x => x.item_id === it.id).pop();
+      if (l && (qty !== 1 || f.price)) out = await PATCH('/sale-lines/' + l.id, { ...(qty !== 1 ? { qty: Number(l.qty) - 1 + qty } : {}), ...(f.price ? { price: f.price } : {}) });
+    } else {
+      if (!f.description) { msg.innerHTML = `<b style="color:var(--cr)">${part ? `"${esc(part)}" isn't in inventory.` : 'Type a part number or description.'}</b> Type a description and price to add it anyway.`; $('#nrdesc').focus(); return; }
+      if (!f.price) { msg.innerHTML = '<b style="color:var(--cr)">Type the price.</b>'; $('[data-form=sheetline] [name=price]').focus(); return; }
+      out = await POST(`/sales/${s.id}/lines`, { kind: 'part', part_no: part, description: f.description, qty, price: f.price, taxable: true });
+    }
+    renderSale(out);
+    $('#nrpart')?.focus();
+  } catch (e) { msg.innerHTML = `<b style="color:var(--cr)">${esc(e.message)}</b>`; }
+}
+
 function renderSale(s, payWith) {
   app.cache.sale = s;
   const open = s.status === 'open';
@@ -140,7 +209,7 @@ function renderSale(s, payWith) {
       ${how.length ? `<br>${esc(s.customer_name)} wants their ${doc}: <b>${how.map(h => ({ print: 'printed', text: 'by text', email: 'by email' })[h]).join(' and ')}</b>${s.rcpt_email && s.customer_email ? ` (${esc(s.customer_email)})` : ''}` : ''}
       <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="${wantPrint ? 'pri' : ''}" data-act="printreceipt">Print ${doc}</button><button class="${wantSend ? 'pri' : ''}" data-act="sendreceipt">${s.rcpt_text && !s.rcpt_email ? 'Text' : s.rcpt_email && !s.rcpt_text ? 'Email' : 'Email or text'} ${doc}</button><button data-act="newsale">+ New sale</button></div></div>`;
     })() : ''}
-    <div class="grid2"><div>
+    <div class="grid2${viewOf('sale') === 'sheet' ? ' sheetmode' : ''}"><div>
       <div class="panel"><h3>1. Customer</h3>
         ${s.customer_id ? `<p style="margin:0"><a href="#/customer/${s.customer_id}"><b>${esc(s.customer_name)}</b></a>${s.customer_company ? ' · ' + esc(s.customer_company) : ''} · ${esc(fmtPhone(s.customer_phone))}
             ${s.ag_status ? pill(AG[s.ag_status]) : ''} ${open && !s.wo_id ? '<button class="sm" data-act="salecust" data-id="">Change</button>' : ''}</p>`
@@ -148,7 +217,7 @@ function renderSale(s, payWith) {
             ${open ? `<label>Phone number or name<input id="scs" data-act-input="salecustsearch" autocomplete="off" placeholder="Start typing…"></label><div id="scresults" class="pick"></div>
             <p class="hint">New customer? <a href="#/customer/new">Add them</a>, then come back to this sale from <b>Sales</b>, <b>Not finished</b>.</p>` : ''}`}
       </div>
-      <div class="panel" style="margin-top:16px"><h3>2. What they're buying</h3>
+      <div class="panel" style="margin-top:16px"><div class="bar" style="margin:0 0 6px"><h3 style="margin:0">2. What they're buying</h3>${viewSwitch('sale')}</div>
         ${open ? `<label>Scan a barcode, or type a part number or name<input id="itemq" data-act-input="itemfind" autocomplete="off" placeholder="Part #, barcode or name" enterkeyhint="search"></label>
           <div id="itemresults" class="pick"></div>
           <details style="margin-top:8px"><summary><b>Find parts by machine model</b> (blades, belts, filters, plugs)</summary>
@@ -157,7 +226,7 @@ function renderSale(s, payWith) {
           <details class="chainfind" style="margin-top:8px"><summary><b>Find a chain</b> (STIHL or ECHO)</summary>
             <label style="margin-top:6px">Saw and bar size<input id="chainq" data-act-input="chainfind" autocomplete="off" placeholder='e.g. MS 271 18, CS-590 20", or a chain part #'></label>
             <div id="chainres"></div></details>` : ''}
-        ${s.lines.length ? `<div class="scroll"><table class="wtbl saletbl"><thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Price each</th><th class="n">Total</th>${open ? '<th></th>' : ''}</tr></thead><tbody>${lines}</tbody></table></div>
+        ${viewOf('sale') === 'sheet' ? saleSheet(s, open) : s.lines.length ? `<div class="scroll"><table class="wtbl saletbl"><thead><tr><th>Item</th><th class="n">Qty</th><th class="n">Price each</th><th class="n">Total</th>${open ? '<th></th>' : ''}</tr></thead><tbody>${lines}</tbody></table></div>
           ${discount > 0 ? `<p class="hint">Below list price by ${money(discount)} in all.</p>` : ''}` : '<p class="empty">Nothing on the sale yet.</p>'}
         ${open ? `<details style="margin-top:10px"><summary><b>Add something not in the list</b></summary>
           <form data-form="saleline" style="margin-top:8px">
@@ -187,7 +256,7 @@ function renderSale(s, payWith) {
           ${s.paid ? `<dt>Paid so far</dt><dd>${money(s.paid)}</dd>` : ''}</dl>
         ${open && !quote ? `<div class="due ${s.balance > 0 ? 'c-o' : 'c-g'}">${s.balance > 0 ? `Still owed <b>${money(s.balance)}</b>` : 'Nothing owed'}</div>` : ''}
       </div>
-      ${open && !quote ? `<div class="panel" style="margin-top:16px"><h3>4. Payment</h3>
+      ${open && !quote ? `<div class="panel paypanel" style="margin-top:16px"><h3>4. Payment</h3>
         ${s.balance > 0 ? `${payPad(s, payWith)}
           <div id="payform">${payWith ? payForm(payWith, s) : ''}</div>`
           : s.lines.length ? '<button class="pri" data-act="salefinish">Finish sale (nothing to pay)</button>' : '<p class="empty">Add something first.</p>'}
@@ -704,6 +773,7 @@ Object.assign(FORM, {
     if (!q) { out.innerHTML = ''; return; }
     try { const list = await GET('/sales?which=search&q=' + encodeURIComponent(q)); out.innerHTML = list.map(saleRow).join('') || `<p class="empty">No sale found for "${esc(q)}".</p>`; } catch (e) { oops(e); }
   },
+  sheetline: f => sheetLineAdd(f),
   saleline: (f, form) => saveSale(() => POST(`/sales/${app.cache.sale.id}/lines`, { ...f, taxable: !!f.taxable })).then(s => { if (s) form.reset?.(); }),
   exempt: f => saveSale(() => PATCH('/sales/' + app.cache.sale.id, { tax_mode: 'exempt', exempt_note: f.exempt_note })),
   pay: async (f, form) => {
