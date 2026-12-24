@@ -362,3 +362,8 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .boardsheet td[data-f=problem]{min-width:220px}
 .boardsheet td[data-f=unit_text]{min-width:150px}
 .salesheet td[data-f=description]{min-width:220px}
+/* Keyboard: a clear focus ring on everything, and the skip link */
+a:focus-visible,summary:focus-visible,[tabindex]:focus-visible,td.ed:focus,[role=button]:focus-visible,.card:focus-visible{outline:3px solid #3ed660;outline-offset:2px}
+td.ed:focus{outline-offset:-3px;background:#eefbea}
+.skiplink{position:absolute;left:8px;top:-80px;z-index:9999;min-height:48px;padding:0 16px;background:#2f6f3e;color:#fff;border-radius:10px}
+.skiplink:focus{top:8px}

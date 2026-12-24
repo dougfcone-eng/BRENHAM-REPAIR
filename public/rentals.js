@@ -82,13 +82,21 @@ document.addEventListener('click', e => {
   const td = e.target.closest('td.ed');
   if (!td || td.querySelector('.cellin') || e.target.closest('a, select, button')) return;
   e.preventDefault(); e.stopPropagation();
-  const type = td.dataset.type, old = td.dataset.v;
+  const type = td.dataset.type, old = td.dataset.v, before = td.innerHTML;
   td.innerHTML = `<input class="cellin" type="${type === 'date' ? 'date' : 'text'}" ${type === 'hours' ? 'inputmode="decimal"' : ''} value="${esc(old)}">`;
   const inp = td.querySelector('input'); inp.focus(); if (inp.select && type !== 'date') inp.select();
   let done = false;
   const save = async keep => {
     if (done) return; done = true;
-    if (!keep || inp.value.trim() === old) { refresh(); return; }
+    if (!keep || inp.value.trim() === old) {
+      // Nothing changed: put the cell back as it was and go on (Tab moves to the next cell)
+      td.innerHTML = before;
+      const go = app.focusNext ? findFocus(app.focusNext) : (keep === 'stay' || !keep ? td : null);
+      app.focusNext = null;
+      if (go) go.focus();
+      return;
+    }
+    if (!app.focusNext && keep === 'stay') app.focusNext = focusKey(td);
     try {
       if (td.dataset.edit === 'patch') await PATCH(td.dataset.url, { [td.dataset.f]: inp.value.trim() });
       else await POST(td.dataset.edit === 'trip' ? `/rental-trips/${td.dataset.id}/cell` : `/rentals/${td.dataset.id}/cell`, { f: td.dataset.f, v: inp.value.trim() });
@@ -96,7 +104,12 @@ document.addEventListener('click', e => {
     } catch (er) { oops(er); }
     refresh();
   };
-  inp.addEventListener('keydown', k => { if (k.key === 'Enter') { k.preventDefault(); save(true); } if (k.key === 'Escape') save(false); });
+  inp.addEventListener('keydown', k => {
+    if (k.key === 'Enter') { k.preventDefault(); save('stay'); }
+    if (k.key === 'Escape') { k.preventDefault(); save(false); }
+    // Tab and Shift+Tab save and go to the next or previous cell of the sheet
+    if (k.key === 'Tab') { const n = cellNext(td, k.shiftKey ? -1 : 1); if (n) { k.preventDefault(); app.focusNext = focusKey(n); save(true); } }
+  });
   inp.addEventListener('blur', () => save(true));
 }, true);
 

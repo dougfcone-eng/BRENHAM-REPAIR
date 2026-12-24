@@ -186,11 +186,20 @@ function stopIdle() { clearInterval(idleT); }
 const NAV = [['#/', 'Home'], ['#/mine', 'My jobs'], ['#/repairs', 'Repairs'], ['#/checkin', 'Check in'], ['#/sales', 'Sales', 1], ['#/customers', 'Customers'], ['#/warranty', 'Warranty'], ['#/reports', 'Reports', 2], ['#/settings', 'Settings']];
 
 function frame(active, body) {
-  $('#app').innerHTML = `${practiceBar()}<header><div class="wrap">
+  // Keep the keyboard focus where it was when the same screen is drawn again (after a save), so Tab keeps going
+  const path = location.hash.split('?')[0];
+  const same = path === app.framePath;
+  const ae = document.activeElement;
+  const fk = app.focusNext || (same && ae && ae !== document.body && document.getElementById('app').contains(ae) ? focusKey(ae) : null) || (same ? app.pendingFocus : null);
+  app.focusNext = null;
+  $('#app').innerHTML = `<button class="skiplink" data-act="skipmain">Skip to the page</button>${practiceBar()}<header><div class="wrap">
     <div class="top"><a href="#/">${logoBlock()}</a><div><h1>Shop system</h1><p>${esc(app.settings.shop?.address || '')}</p></div>
       <div class="who"><span class="pill ${esc(app.me.color)}">${esc(app.me.name)} · ${esc(ROLE[app.me.role])}</span>${refreshBtn()}<button data-act="lock">Lock / switch person</button></div></div>
     <nav aria-label="Main">${NAV.filter(n => !n[2] || (n[2] === 2 ? isMgr() : isCounter())).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>
   </div></header><main class="wrap" id="main">${timerBar()}${backBar()}${body}</main>`;
+  app.framePath = path;
+  keysFix();
+  if (fk) { const el = findFocus(fk); if (el) { el.focus({ preventScroll: true }); app.pendingFocus = null; } else app.pendingFocus = fk; }
 }
 // Go back button on every screen (home gets one only when a customer is open)
 function backBar() {
@@ -241,7 +250,7 @@ async function route(keep) {
   } catch (e) {
     if (e === STALE) return;
     frame('', `<div class="warn c-r">${esc(e.message)}</div><a class="btnlink" href="#/">Back to home</a>`);
-  }
+  } finally { app.pendingFocus = null; }
 }
 window.addEventListener('hashchange', () => { app.navDepth = (app.navDepth || 0) + 1; });
 window.addEventListener('hashchange', route);
@@ -744,7 +753,7 @@ async function pageCheckin(customerId) {
       </fieldset>
       <div id="serialok" hidden><label class="chk c-r" style="padding:10px;border-radius:10px"><input type="checkbox" name="serial_ok"> I checked the serial number. Go ahead anyway./label></div>
       <p class="err" id="err"></p>
-      <button class="pri" style="min-height:60px;font-size:19px">Check it in</button> <label class="chk" style="display:inline-flex"><input type="checkbox" name="print" > Print the repair ticket</label>` : ''}
+      <button class="pri" style="min-height:60px;font-size:19px">Check it in</button> <label class="chk" style="display:inline-flex"><input type="checkbox" name="print" checked> Print the repair ticket</label>` : ''}
     </form>`);
   if (!c) $('#csearch').focus();
 }
@@ -1811,3 +1820,72 @@ async function pageMine() {
     ${free.map(w => row(w, true)).join('') || '<p class="empty">Every open repair has a tech.</p>'}`);
 }
 ACT.takejob = async d => { try { await PATCH('/work-orders/' + d.id, { tech_id: app.me.id }); toast('It\'s yours'); refresh(); } catch (e) { oops(e); } };
+
+
+// ---------- Keyboard: Tab, Enter and Space work everywhere ----------
+// A selector that finds the same control again after the screen is redrawn
+function focusKey(el) {
+  if (!el || el === document.body) return null;
+  if (el.classList.contains('cellin')) el = el.closest('td') || el;
+  if (el.id) return '#' + CSS.escape(el.id);
+  let k = el.tagName.toLowerCase();
+  if (el.classList[0]) k += '.' + CSS.escape(el.classList[0]);
+  for (const a of ['data-act', 'data-id', 'data-url', 'data-f', 'data-k', 'data-key', 'data-m', 'data-i', 'data-v', 'data-edit', 'data-cust', 'data-kind', 'name', 'href', 'value']) {
+    const v = el.getAttribute(a);
+    if (v != null && !(a === 'value' && !['checkbox', 'radio'].includes(el.type))) k += `[${a}="${CSS.escape(v)}"]`;
+  }
+  return k;
+}
+function findFocus(k) { try { return document.querySelector(k); } catch { return null; } }
+// Things that are tapped but aren't buttons or links get a place in the Tab order
+function keysFix() {
+  for (const el of document.querySelectorAll('[data-act]:not(a,button,input,select,textarea,label,option,form,[tabindex]), [data-href]:not(a,[tabindex])')) { el.tabIndex = 0; if (!el.getAttribute('role')) el.setAttribute('role', 'button'); }
+  for (const el of document.querySelectorAll('td.ed:not([tabindex]), table[data-sort] thead th[data-k]:not([tabindex])')) el.tabIndex = 0;
+}
+let keysT = 0;
+new MutationObserver(() => { cancelAnimationFrame(keysT); keysT = requestAnimationFrame(() => { keysFix(); modalFocus(); }); }).observe(document.documentElement, { childList: true, subtree: true });
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const openModal = () => [...document.querySelectorAll('[aria-modal="true"]')].filter(m => m.offsetParent !== null || m.getClientRects().length).pop();
+// When a pop-up opens, the focus goes into it
+function modalFocus() {
+  const m = openModal();
+  if (!m || m.contains(document.activeElement)) return;
+  const first = m.querySelector('[autofocus]') || m.querySelector(FOCUSABLE);
+  if (first) first.focus({ preventScroll: true });
+}
+// The cells of a sheet next to this one (for Tab and the arrow keys)
+function cellNext(td, dir) {
+  const all = [...(td.closest('table') || document).querySelectorAll('td.ed')];
+  return all[all.indexOf(td) + dir] || null;
+}
+function cellVertical(td, dir) {
+  const tr = td.parentElement; let r = dir > 0 ? tr.nextElementSibling : tr.previousElementSibling;
+  while (r) { const c = r.children[td.cellIndex]; if (c && c.matches('td.ed')) return c; r = dir > 0 ? r.nextElementSibling : r.previousElementSibling; }
+  return null;
+}
+document.addEventListener('keydown', e => {
+  const t = e.target;
+  // Tab stays inside an open pop-up
+  if (e.key === 'Tab') {
+    const m = openModal();
+    if (m) {
+      const f = [...m.querySelectorAll(FOCUSABLE)].filter(x => x.offsetParent !== null);
+      if (f.length && (e.shiftKey ? t === f[0] || !m.contains(t) : t === f[f.length - 1] || !m.contains(t))) { e.preventDefault(); (e.shiftKey ? f[f.length - 1] : f[0]).focus(); }
+    }
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  // A sheet cell that has the focus: Enter or F2 opens it, typing starts over with what's typed, arrows move
+  if (t.matches && t.matches('td.ed')) {
+    const mv = { ArrowRight: () => cellNext(t, 1), ArrowLeft: () => cellNext(t, -1), ArrowDown: () => cellVertical(t, 1), ArrowUp: () => cellVertical(t, -1) }[e.key];
+    if (mv) { const n = mv(); if (n) { e.preventDefault(); n.focus(); } return; }
+    if (e.key === 'Enter' || e.key === 'F2') { e.preventDefault(); t.click(); return; }
+    if (e.key.length === 1 && e.key !== ' ') { e.preventDefault(); t.click(); const inp = t.querySelector('.cellin'); if (inp && inp.type !== 'date') inp.value = e.key; return; }
+    return;
+  }
+  // Enter or Space on something that acts like a button
+  if ((e.key === 'Enter' || e.key === ' ') && t.matches && t.matches('[role=button]:not(button):not(a), table[data-sort] thead th[data-k]')) { e.preventDefault(); t.click(); }
+});
+Object.assign(ACT, {
+  skipmain: () => { const m = $('#main'); const f = [...m.querySelectorAll(FOCUSABLE)].find(x => x.offsetParent !== null && !x.closest('.backbar')); if (f) f.focus(); }
+});
