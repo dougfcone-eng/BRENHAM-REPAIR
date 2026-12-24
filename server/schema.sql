@@ -788,7 +788,7 @@ CREATE TABLE IF NOT EXISTS inv_count_lines (
   count_id   integer NOT NULL REFERENCES inv_counts(id) ON DELETE CASCADE,
   item_id    integer NOT NULL REFERENCES items(id) ON DELETE CASCADE,
   counted    numeric(10,2) NOT NULL DEFAULT 0,
-  on_hand_at numeric(10,2) NOT NULL,   -- what the system said when this item was first counted (sales during the count are allowed for)
+  on_hand_at numeric(10,2) NOT NULL,   -- what the system said when this item was first counted, or last recounted (sales during the count are allowed for)
   counted_by integer REFERENCES staff(id) ON DELETE SET NULL,
   counted_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (count_id, item_id)

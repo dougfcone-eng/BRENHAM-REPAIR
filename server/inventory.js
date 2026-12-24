@@ -86,7 +86,8 @@ module.exports = ({ Bad, wrap, str, log }) => {
     await log(req.staff.id, 'count_start', name);
     res.json(await countState(ct.id));
   }));
-  // Count an item: add what's on this shelf to the count (an item can sit in more than one place), or set the total
+  // Count an item: add what's on this shelf to the count (an item can sit in more than one place), or set the total.
+  // Setting the total is a fresh count, so on_hand_at starts over too; otherwise earlier sales would be taken off twice.
   r.post('/inv-counts/:id/count', counter, wrap(async (req, res) => {
     const id = Number(req.params.id);
     const b = req.body || {};
@@ -99,6 +100,7 @@ module.exports = ({ Bad, wrap, str, log }) => {
       if (!it) throw new Bad('Item not found.', 404);
       await c.query(`INSERT INTO inv_count_lines(count_id, item_id, counted, on_hand_at, counted_by) VALUES ($1,$2,$3,$4,$5)
         ON CONFLICT (count_id, item_id) DO UPDATE SET counted = CASE WHEN $6 THEN inv_count_lines.counted + EXCLUDED.counted ELSE EXCLUDED.counted END,
+          on_hand_at = CASE WHEN $6 THEN inv_count_lines.on_hand_at ELSE EXCLUDED.on_hand_at END,
           counted_by = EXCLUDED.counted_by, counted_at = now()`, [id, it.id, qty, it.on_hand, req.staff.id, b.mode === 'add']);
     });
     res.json(await countState(id));
