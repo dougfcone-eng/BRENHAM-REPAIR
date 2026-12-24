@@ -383,3 +383,5 @@ td.ed:focus{outline-offset:-3px;background:#eefbea}
 .cntform .bigin,.countbox input{font-size:22px;min-height:56px}
 .cnttbl td.neg{color:var(--cr);font-weight:800}
 .cnttbl td.pos{color:var(--cg);font-weight:800}
+.onhandbtn b{font-size:16px;margin-right:4px}
+.itembtns .labeladd{margin-top:0}.itembtns{align-items:center}

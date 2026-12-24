@@ -910,8 +910,8 @@ Object.assign(ACT, {
 const invRows = list => list.map(i => {
   const low = i.reorder_at > 0 && i.on_hand <= i.reorder_at;
   return `<a href="#" data-act="${isMgr() ? 'itemedit' : 'noop'}" data-id="${i.id}" class="${low ? 'c-r' : i.category === 'equipment' ? 'c-g' : 'c-b'}"><b>${i.part_no ? `<span class="mono">${esc(i.part_no)}</span> · ` : ''}${esc([i.brand, i.description].filter(Boolean).join(' '))}</b>
-    <span>${money(i.list_price)} · ${i.on_hand} on hand${low ? ' · <b>reorder</b>' : ''}${i.taxable ? '' : ' · no tax'}</span>${supersedeHtml(i, app.cache.invQ || '')}
-    <span class="itembtns"><button class="sm" data-act="adjopen" data-id="${i.id}">± Adjust count</button>
+    <span>${money(i.list_price)}${low ? ' · <b>reorder</b>' : ''}${i.taxable ? '' : ' · no tax'}</span>${supersedeHtml(i, app.cache.invQ || '')}
+    <span class="itembtns"><button class="sm onhandbtn" data-act="adjopen" data-id="${i.id}" title="Tap to adjust the count"><b>${Number(i.on_hand)}</b> on hand</button><button class="sm" data-act="adjopen" data-id="${i.id}">± Adjust count</button>
     <button class="sm labeladd" data-act="labeladd" data-id="${i.id}" data-n="${esc([i.part_no, i.brand, i.description].filter(Boolean).join(' · '))}" data-qty="${Math.max(1, Math.round(Number(i.on_hand)) || 1)}">🏷 Label</button></span></a>`;
 }).join('') || '<p class="empty">No items found.</p>';
 
