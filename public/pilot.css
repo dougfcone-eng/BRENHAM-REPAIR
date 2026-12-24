@@ -317,3 +317,19 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .boardfind{display:block;margin:6px 0 2px;max-width:640px}.board .card[hidden]{display:none}
 .savedprice{color:#7a5b00;font-weight:700}.linkbtn{min-height:28px;padding:0 8px}
 .labeladd{margin-top:4px;align-self:flex-start}
+/* Payment screen: card on top, cash and check side by side, other below */
+.paypad{display:flex;flex-direction:column;gap:10px}
+.paysec{border:2px solid var(--c,#ccc);background:var(--ct,#fafafa);border-radius:12px;padding:10px 12px;margin:0;max-width:none}
+.paysec h4{margin:0 0 8px;font-size:17px}
+.paybig{width:100%;min-height:64px;font-size:20px;font-weight:800;background:#fff;border:2px solid var(--c);color:#222;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.paybig small{font-size:13px;font-weight:400}
+.payhalves{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cashgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.cashgrid button{min-height:54px;font-size:18px;font-weight:800;background:#fff}
+.paysec .row{gap:6px}
+.paycheckbtn{width:100%;min-height:54px;font-size:18px}
+.paybtns.other{display:flex;flex-wrap:wrap;gap:6px}
+.paybtns.other button{flex:1;min-height:50px}
+.paysec button[aria-pressed=true]{outline:3px solid var(--c,#333);outline-offset:1px}
+@media (max-width:700px){.payhalves{grid-template-columns:1fr}}
+.paybtns.other button{background:#fff;border:2px solid var(--c,#999);border-radius:12px;font-size:16px}.cashgrid button:last-child{grid-column:1/-1}

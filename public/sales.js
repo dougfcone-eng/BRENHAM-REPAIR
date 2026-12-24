@@ -188,8 +188,7 @@ function renderSale(s, payWith) {
         ${open && !quote ? `<div class="due ${s.balance > 0 ? 'c-o' : 'c-g'}">${s.balance > 0 ? `Still owed <b>${money(s.balance)}</b>` : 'Nothing owed'}</div>` : ''}
       </div>
       ${open && !quote ? `<div class="panel" style="margin-top:16px"><h3>4. Payment</h3>
-        ${s.balance > 0 ? `<div class="paybtns">${['cash', 'check', 'card', 'account'].map(m => `<button class="${PAY[m][1]}" data-act="paywith" data-m="${m}" aria-pressed="${payWith === m}">${PAY[m][0]}</button>`).join('')}</div>
-          <p class="hint" style="margin-top:8px">Other: <button class="sm" data-act="paywith" data-m="finance">Lender financing (Sheffield…)</button> <button class="sm" data-act="paywith" data-m="ach">ACH / bank transfer</button></p>
+        ${s.balance > 0 ? `${payPad(s, payWith)}
           <div id="payform">${payWith ? payForm(payWith, s) : ''}</div>`
           : s.lines.length ? '<button class="pri" data-act="salefinish">Finish sale (nothing to pay)</button>' : '<p class="empty">Add something first.</p>'}
       </div>` : ''}
@@ -207,6 +206,38 @@ function renderSale(s, payWith) {
       <div class="acts">${s.status !== 'void' ? `<button data-act="printreceipt">Print ${quote ? docLow : s.payments.some(p => p.method === 'account') ? 'invoice' : 'receipt'}</button><button data-act="sendreceipt">Email or text (PDF)</button>` : ''}
         ${open || (s.status === 'paid' && isMgr()) ? `<button data-act="salevoid">Void ${quote ? docLow : 'sale'}</button>` : ''}</div>
     </div></div>`);
+}
+
+// The payment screen: Card on top, then Cash and Check side by side, then the other ways to pay
+function cashQuick(bal) {
+  const up = (n, step) => Math.ceil((n - 1e-9) / step) * step;
+  const vals = [bal, up(bal, 1), up(bal, 5), up(bal, 10), up(bal, 20), up(bal, 50), up(bal, 100)].map(v => Math.round(v * 100) / 100);
+  return [...new Set(vals)].slice(0, 4);
+}
+function payPad(s, payWith) {
+  const bal = s.balance;
+  const fc = cardFeeCalc(s, bal, false);
+  return `<div class="paypad">
+    <div class="paysec c-p"><h4>💳 Card</h4>
+      <button class="paybig" data-act="paywith" data-m="card" aria-pressed="${payWith === 'card'}">Charge ${money(fc.run)} on the ${cardCo()} machine${fc.fee ? `<small>includes the ${fc.pct}% card fee of ${money(fc.fee)}</small>` : ''}</button></div>
+    <div class="payhalves">
+      <div class="paysec c-g"><h4>💵 Cash</h4>
+        <div class="cashgrid">${cashQuick(bal).map(v => `<button data-act="cashquick" data-v="${v}">${money(v)}</button>`).join('')}
+          <button data-act="paywith" data-m="cash" aria-pressed="${payWith === 'cash'}">Other amount</button></div>
+        <p class="hint" style="margin:6px 0 0">Tap what they handed you. The change shows big.</p></div>
+      <form class="paysec c-b" data-form="paycheck"><h4>📝 Check</h4>
+        <div class="row"><label>Check number<input name="check_no" inputmode="numeric" required></label>
+          <label>Amount ($)<input name="amount" inputmode="decimal" value="${bal.toFixed(2)}" required class="money-in"></label></div>
+        <p class="err" id="checkerr"></p>
+        <button class="pri paycheckbtn">Pay by check</button></form>
+    </div>
+    <div class="paysec"><h4>Other</h4>
+      <div class="paybtns other">
+        <button class="${PAY.account[1]}" data-act="paywith" data-m="account" aria-pressed="${payWith === 'account'}">Charge to account</button>
+        <button data-act="paywith" data-m="finance" aria-pressed="${payWith === 'finance'}">Lender financing (Sheffield…)</button>
+        <button data-act="paywith" data-m="ach" aria-pressed="${payWith === 'ach'}">ACH / bank transfer</button></div>
+      <p class="hint" style="margin:6px 0 0">Paying part one way and part another? Change the amount, and the rest stays owed for the next payment.</p></div>
+  </div>`;
 }
 
 function payForm(m, s) {
@@ -600,6 +631,7 @@ Object.assign(ACT, {
   agexpiredok: () => saveSale(() => PATCH('/sales/' + app.cache.sale.id, { tax_mode: 'ag', ag_expired_ok: true })),
   additem: d => saveSale(() => POST(`/sales/${app.cache.sale.id}/lines`, { item_id: Number(d.id) })).then(() => $('#itemq')?.focus()),
   'saleline-del': d => saveSale(() => api('DELETE', '/sale-lines/' + d.id)),
+  cashquick: async d => payNow({ method: 'cash', amount: d.v }),
   paywith: d => {
     renderSale(app.cache.sale, d.m);
     const f = $('#payform input:not([type=hidden])');
@@ -652,7 +684,20 @@ Object.assign(ACT, {
   itemcancel: () => { $('#itemform').innerHTML = ''; }
 });
 
+// Record a payment straight from the payment screen (cash buttons, check)
+async function payNow(body, errEl) {
+  const s = app.cache.sale;
+  document.querySelectorAll('.paypad button').forEach(b => { b.disabled = true; });
+  try {
+    const out = await POST(`/sales/${s.id}/payments`, body);
+    renderSale(out);
+    if (out.change > 0) showChange(out.change, Number(body.amount) || 0, out.status === 'paid' ? out : null);
+    else if (out.status === 'paid') saleDone(out);
+    else toast(`${PAY[body.method][0]} recorded`);
+  } catch (e) { document.querySelectorAll('.paypad button').forEach(b => { b.disabled = false; }); if (errEl) errEl.textContent = e.message; else oops(e); }
+}
 Object.assign(FORM, {
+  paycheck: (f, form) => payNow({ method: 'check', amount: f.amount, check_no: f.check_no }, form.querySelector('#checkerr')),
   salefind: async f => {
     const out = $('#salefound');
     const q = (f.q || '').trim().replace(/^s-/i, '');
