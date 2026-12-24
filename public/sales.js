@@ -4,12 +4,12 @@
 
 const PAY = {
   cash: ['Cash', 'c-g'], check: ['Check', 'c-b'], card: ['Card', 'c-p'], account: ['Charge to account', 'c-o'],
-  ach: ['ACH / bank transfer', 'c-n'], finance: ['Lender financing', 'c-y']
+  ach: ['ACH / bank transfer', 'c-n'], finance: ['Lender financing', 'c-y'], shopcheck: ['Shop check', 'c-b']
 };
 const SALE_ST = { open: ['Not finished', 'c-o'], paid: ['Paid', 'c-g'], void: ['Voided', 'c-n'], converted: ['Made into invoice', 'c-n'] };
 // Estimates and sales orders live on the same screen as a sale until Make it an invoice
-const DOCK = { sale: ['Sale', 'S'], estimate: ['Estimate', 'E'], order: ['Sales order', 'O'] };
-const docStatus = s => s.kind === 'sale' || s.status !== 'open' ? SALE_ST[s.status]
+const DOCK = { sale: ['Sale', 'S'], estimate: ['Estimate', 'E'], order: ['Sales order', 'O'], return: ['Return', 'R'] };
+const docStatus = s => s.kind === 'return' ? ['Refunded', 'c-r'] : s.kind === 'sale' || s.status !== 'open' ? SALE_ST[s.status]
   : s.kind === 'estimate' ? (s.expired ? ['Estimate expired', 'c-r'] : ['Estimate · good until ' + fmtDate(s.valid_until), 'c-y']) : ['Sales order', 'c-b'];
 const r2 = n => Math.round(n * 100) / 100;
 // Card fee preview, worked out the same way as the server
@@ -31,7 +31,7 @@ const saleNo = s => (DOCK[s.kind || 'sale'][1]) + '-' + s.number;
 const cardCo = () => esc(app.settings.card_processor || 'card');
 
 function salesNav(active) {
-  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/sales/quotes', 'Estimates & orders'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory'], ['#/used', 'Used equipment'], ['#/rentals', 'Demos & rentals']];
+  const tabs = [['#/sales', 'Today'], ['#/sales/open', 'Not finished'], ['#/sales/quotes', 'Estimates & orders'], ['#/return', '↩ Returns'], ['#/day', 'Close the day'], ['#/owed', 'Owed to us'], ['#/statements', 'Statements'], ['#/deposits', 'Deposits'], ['#/inventory', 'Inventory'], ['#/used', 'Used equipment'], ['#/rentals', 'Demos & rentals']];
   return `<div class="bar"><h2>Sales</h2><button class="pri" data-act="newsale" style="min-height:52px;font-size:18px">+ New sale</button>
       <button data-act="newsale" data-kind="estimate" class="c-y" style="min-height:52px">+ New estimate</button><button data-act="newsale" data-kind="order" class="c-b" style="min-height:52px">+ New sales order</button></div>
     <nav class="subnav" aria-label="Sales">${tabs.filter(x => !x[2] || isMgr()).map(([h, t]) => `<a href="${h}" ${h === active ? 'aria-current="page"' : ''}>${t}</a>`).join('')}</nav>`;
@@ -39,6 +39,110 @@ function salesNav(active) {
 
 const saleRow = s => `<a class="${docStatus(s)[1]}" href="#/sale/${s.id}"><b>${s.kind && s.kind !== 'sale' ? DOCK[s.kind][0] + ' ' : ''}${saleNo(s)} · ${esc(s.customer_name || 'Walk-in')}${s.wo_tag != null ? ` · repair tag ${s.wo_tag}` : ''}</b>
   <span>${money(s.total)}${s.status === 'open' && s.paid ? ` · ${money(s.total - s.paid)} still owed` : ''} · ${fmtWhen(s.paid_at || s.created_at)}${s.created_by_name ? ' · ' + esc(s.created_by_name) : ''}</span>${pill(docStatus(s))}</a>`;
+
+// ---------- Returns and refunds ----------
+// #/return: find the sale they're bringing back. #/return/<sale id>: pick what comes back and how the money goes back.
+async function pageReturn(id) {
+  if (!isCounter()) { location.hash = '#/'; return; }
+  if (!id) {
+    frame('#/sales', `${salesNav('#/return')}
+      <div class="panel" style="max-width:760px"><h3>↩ Return or refund</h3>
+        <p class="hint" style="margin-top:0">Find the sale it was bought on: type the receipt number (S-1234 or 1234), the customer's name or phone, a part number or a serial number.</p>
+        <label>Find the sale<input id="retq" autocomplete="off" placeholder="Receipt #, name, phone, part # or serial" enterkeyhint="search"></label>
+        <div id="retres" class="list" style="margin-top:8px"></div>
+        <p class="hint">No receipt and can't find the sale? Ask a manager.</p></div>`);
+    $('#retq').focus();
+    return;
+  }
+  loading('#/sales');
+  const s = await GET('/sales/' + id);
+  if (s.kind !== 'sale' || s.status !== 'paid') { frame('#/sales', `${salesNav('#/return')}<div class="warn c-o">Only a paid sale can be returned. <a href="#/sale/${s.id}">Open it</a></div>`); return; }
+  app.cache.retSale = s;
+  const lines = s.lines.map(l => ({ ...l, left: r2(l.qty - (l.returned_qty || 0)) }));
+  const paidBy = [...new Set(s.payments.filter(p => p.amount > 0).map(p => p.method))];
+  const firstHow = paidBy.includes('card') ? 'card' : paidBy.includes('account') && s.customer_owed > 0 ? 'account' : 'cash';
+  const REASONS = ['Wrong part', "Didn't need it", 'Defective / did not work', 'Customer changed their mind', 'Charged by mistake', 'Other'];
+  frame('#/sales', `${salesNav('#/return')}
+    <form data-form="doreturn" data-id="${s.id}" class="retform">
+    <div class="bar"><h2>↩ Return from S-${s.number}</h2><span class="mut">${esc(s.customer_name || 'Walk-in')} · paid ${fmtWhen(s.paid_at)} · ${s.payments.filter(p => p.amount > 0).map(p => PAY[p.method][0]).join(' + ')}</span>
+      <a class="btnlink" href="#/sale/${s.id}">Open the sale</a></div>
+    <div class="panel"><h3>1. What's coming back</h3>
+      <label class="chk"><input type="checkbox" data-act="retall"> <b>Everything still on the sale</b></label>
+      <div class="scroll"><table class="wtbl rettbl"><thead><tr><th>Item</th><th class="n">Bought</th><th class="n">Price each</th><th class="n">How many back</th><th>Back in stock?</th><th class="n">Refund</th></tr></thead><tbody>
+      ${lines.map(l => `<tr class="${l.left <= 0 ? 'off' : ''}"><td>${l.part_no ? `<span class="mono">${esc(l.part_no)}</span> ` : ''}${esc(l.description)}${l.serial ? `<br><small>Serial ${esc(l.serial)}</small>` : ''}${l.returned_qty ? `<br><small class="mut">${l.returned_qty} already returned</small>` : ''}</td>
+        <td class="n">${l.qty}</td><td class="n">${money(l.price)}${l.taxable && s.tax_mode === 'tax' ? '<br><small class="mut">+ tax</small>' : ''}</td>
+        <td class="n">${l.left > 0 ? `<input class="retqty" name="q${l.id}" data-id="${l.id}" inputmode="decimal" value="0" style="max-width:90px" aria-label="How many back: ${esc(l.description)}"> <small class="mut">of ${l.left}</small>` : '<small>All back</small>'}</td>
+        <td>${l.item_id && l.left > 0 && !['labor', 'service', 'fee'].includes(l.kind) ? `<label class="chk"><input type="checkbox" name="s${l.id}" checked> Yes, it can be sold again</label>` : '<small class="mut">–</small>'}</td>
+        <td class="n retline" data-id="${l.id}"></td></tr>`).join('')}
+      </tbody></table></div></div>
+    <div class="grid2"><div class="panel"><h3>2. Why is it coming back?</h3>
+        <div class="paybtns other">${REASONS.map(r => `<label class="chk retreason"><input type="radio" name="reason" value="${esc(r)}" required> ${esc(r)}</label>`).join('')}</div>
+        <label>Note (optional, or what "Other" means)<input name="note" maxlength="200"></label></div>
+      <div class="panel"><h3>3. How the money goes back</h3>
+        <div id="rettotal" class="due c-r">Refund $0.00</div>
+        <div class="status-btns">
+          ${[['cash', '💵 Cash from the drawer'], ['card', `💳 Back on the card (${cardCo()} machine)`], ['shopcheck', '📝 Shop check'], ...(s.customer_id ? [['account', `Take it off their account${s.customer_owed > 0 ? ` (owes ${money(s.customer_owed)})` : ' (owes nothing now)'}`]] : [])]
+            .map(([k, t]) => `<label class="chk rethow ${PAY[k === 'account' ? 'account' : k][1]}"><input type="radio" name="how" value="${k}" ${k === firstHow ? 'checked' : ''} required> ${t}</label>`).join('')}</div>
+        <div id="rethowmore"></div>
+        <p class="hint">Paid by: <b>${s.payments.filter(p => p.amount > 0).map(p => PAY[p.method][0]).join(' + ')}</b>. Give it back the same way when you can.</p>
+        <p class="err" id="reterr"></p>
+        <button class="pri" style="min-height:60px;font-size:19px;width:100%">Do the return</button></div></div>
+    </form>`);
+  retCalc();
+}
+// What the refund comes to, as they type
+function retCalc() {
+  const s = app.cache.retSale; if (!s || !$('#rettotal')) return;
+  let total = 0;
+  for (const inp of document.querySelectorAll('.retqty')) {
+    const l = s.lines.find(x => x.id === Number(inp.dataset.id));
+    const left = r2(l.qty - (l.returned_qty || 0));
+    let q = Number(inp.value) || 0; if (q < 0) q = 0;
+    inp.classList.toggle('bad', q > left);
+    const sub = r2(q * l.price), tax = l.taxable && s.tax_mode === 'tax' ? r2(sub * s.tax_rate / 100) : 0;
+    total += sub + tax;
+    const cell = document.querySelector(`.retline[data-id="${l.id}"]`); if (cell) cell.innerHTML = q ? `<b>${money(sub + tax)}</b>` : '';
+  }
+  $('#rettotal').innerHTML = `Refund <b>${money(r2(total))}</b>`;
+  const how = (document.querySelector('[name=how]:checked') || {}).value;
+  $('#rethowmore').innerHTML = how === 'card' ? `<div class="warn c-p"><b>Run a refund of ${money(r2(total))} on the ${cardCo()} machine</b> (not a sale). When it's approved, type the approval number.</div><label>${cardCo()} approval or receipt # (optional)<input name="ref" autocomplete="off"></label><p class="hint">Never type the card number.</p>`
+    : how === 'shopcheck' ? `<label>Number of the check you're writing<input name="check_no" inputmode="numeric" required></label>`
+    : how === 'cash' ? `<div class="warn c-g">Give <b>${money(r2(total))}</b> cash from the drawer. It comes off the cash at the close of day.</div>`
+    : how === 'account' ? `<div class="warn c-o">It comes off what they owe on account, oldest charges first.</div>` : '';
+}
+document.addEventListener('input', e => { if (e.target.classList.contains('retqty')) retCalc(); });
+document.addEventListener('change', e => { if (e.target.name === 'how' && e.target.closest('.retform')) retCalc(); });
+let retT = 0;
+document.addEventListener('input', e => {
+  if (e.target.id !== 'retq') return;
+  clearTimeout(retT);
+  retT = setTimeout(async () => {
+    const q = e.target.value.trim().replace(/^[sS]-?\s*/, '');
+    if (!q) { $('#retres').innerHTML = ''; return; }
+    try {
+      const list = (await GET('/sales?which=search&q=' + encodeURIComponent(q))).filter(x => x.status === 'paid' && x.kind === 'sale');
+      $('#retres').innerHTML = list.slice(0, 30).map(x => `<a class="c-g" href="#/return/${x.id}"><b>S-${x.number} · ${esc(x.customer_name || 'Walk-in')}</b><span>${money(x.total)} · ${fmtWhen(x.paid_at)}</span></a>`).join('') || '<p class="empty">No paid sale found.</p>';
+    } catch (er) { oops(er); }
+  }, 250);
+});
+Object.assign(ACT, {
+  retall: (d, el) => { for (const s of app.cache.retSale.lines) { const i = document.querySelector(`.retqty[data-id="${s.id}"]`); if (i) i.value = el.checked ? r2(s.qty - (s.returned_qty || 0)) : 0; } retCalc(); }
+});
+Object.assign(FORM, {
+  doreturn: async (f, form) => {
+    const s = app.cache.retSale;
+    const lines = s.lines.filter(l => Number(f['q' + l.id]) > 0).map(l => ({ line_id: l.id, qty: Number(f['q' + l.id]), restock: !!f['s' + l.id] }));
+    const err = $('#reterr');
+    if (!lines.length) { err.textContent = 'Type how many of each item is coming back.'; return; }
+    const reason = [f.reason, f.note].filter(x => x && x.trim()).join(': ');
+    const btn = form.querySelector('button.pri'); btn.disabled = true;
+    try {
+      const r = await POST(`/sales/${s.id}/return`, { lines, reason, how: f.how, ref: f.ref, check_no: f.check_no });
+      toast(`Return R-${r.number} done`);
+      location.hash = '#/sale/' + r.id;
+    } catch (e) { err.textContent = e.message; btn.disabled = false; }
+  }
+});
 
 // ---------- Sales list ----------
 
@@ -200,7 +304,12 @@ function renderSale(s, payWith) {
       <div class="acts" style="justify-content:flex-start;margin:0">
         ${s.expired ? '<button class="pri" data-act="quoterenew">Renew 90 days</button>' : `<button class="pri big-btn" data-act="quoteconvert">Make it an invoice</button>`}
         <button data-act="printreceipt">Print ${docLow}</button><button data-act="sendreceipt">Email or text ${docLow}</button></div></div>` : ''}
-    ${s.status === 'paid' ? (() => {
+    ${s.kind === 'return' ? `<div class="warn c-r" style="font-size:18px"><b>Return: ${money(-s.total)} given back</b> ${fmtWhen(s.paid_at)}
+        ${s.return_of_sale ? ` · from <a href="#/sale/${s.return_of_sale.id}">S-${s.return_of_sale.number}</a>` : ''}<br>
+        ${s.payments.map(p => `${p.method === 'account' ? 'Taken off their account' : 'Refunded by ' + PAY[p.method][0].toLowerCase()} <b>${money(-p.amount)}</b>${p.check_no ? ' · check #' + esc(p.check_no) : ''}${p.ref && p.method === 'card' ? ' · ' + esc(p.ref) : ''}`).join('<br>')}
+        <br>Why: ${esc(s.return_reason)}
+        <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="pri" data-act="printreceipt">Print return receipt</button><button data-act="sendreceipt">Email or text it</button></div></div>`
+    : s.status === 'paid' ? (() => {
       // Their choice comes first and in color; walk-ins get both
       const wantPrint = !s.customer_id || s.rcpt_print, wantSend = !s.customer_id || s.rcpt_text || s.rcpt_email;
       const doc = s.payments.some(p => p.method === 'account') ? 'invoice' : 'receipt';
@@ -209,6 +318,9 @@ function renderSale(s, payWith) {
       ${how.length ? `<br>${esc(s.customer_name)} wants their ${doc}: <b>${how.map(h => ({ print: 'printed', text: 'by text', email: 'by email' })[h]).join(' and ')}</b>${s.rcpt_email && s.customer_email ? ` (${esc(s.customer_email)})` : ''}` : ''}
       <div class="acts" style="justify-content:flex-start;margin-top:8px"><button class="${wantPrint ? 'pri' : ''}" data-act="printreceipt">Print ${doc}</button><button class="${wantSend ? 'pri' : ''}" data-act="sendreceipt">${s.rcpt_text && !s.rcpt_email ? 'Text' : s.rcpt_email && !s.rcpt_text ? 'Email' : 'Email or text'} ${doc}</button><button data-act="newsale">+ New sale</button></div></div>`;
     })() : ''}
+    ${s.kind === 'sale' && s.status === 'paid' ? `<div class="panel retpanel" style="margin-bottom:16px"><div class="bar" style="margin:0"><h3 style="margin:0">↩ Returns</h3>
+        <a class="btnlink c-r" href="#/return/${s.id}">Return or refund from this sale</a></div>
+        ${s.returns.length ? `<div class="list" style="margin-top:8px">${s.returns.map(r => `<a class="c-r" href="#/sale/${r.id}"><b>R-${r.number} · ${money(-r.total)} given back</b><span>${fmtWhen(r.paid_at)} · ${esc(r.return_reason)}</span></a>`).join('')}</div>` : ''}</div>` : ''}
     <div class="grid2${viewOf('sale') === 'sheet' ? ' sheetmode' : ''}"><div>
       <div class="panel"><h3>1. Customer</h3>
         ${s.customer_id ? `<p style="margin:0"><a href="#/customer/${s.customer_id}"><b>${esc(s.customer_name)}</b></a>${s.customer_company ? ' · ' + esc(s.customer_company) : ''} · ${esc(fmtPhone(s.customer_phone))}
@@ -419,6 +531,7 @@ async function pageDay(date) {
         <dt>Sales tax collected</dt><dd>${money(t.tax)} on ${money(t.taxable)}</dd>
         <dt>Ag/Timber sales (no tax)</dt><dd>${money(t.ag_exempt)}</dd>
         <dt>Other no-tax sales</dt><dd>${money(t.other_exempt)}</dd>
+        ${t.returns ? `<dt>Returns</dt><dd>${t.returns} · <b style="color:var(--cr)">${money(t.refunded)} given back</b> <small class="mut">(already taken off the sales above)</small></dd>` : ''}
         ${t.voids ? `<dt>Voided</dt><dd>${t.voids}</dd>` : ''}</dl></div>
       <div class="panel" style="margin-top:16px"><h3>How it was paid</h3><dl class="sum daymoney">
         <dt>${pill(PAY.cash)}</dt><dd>${money(m.cash)}${m.paid_off_cash ? ` + ${money(m.paid_off_cash)} paid on accounts` : ''}</dd>
@@ -427,6 +540,7 @@ async function pageDay(date) {
         ${m.ach || m.paid_off_ach ? `<dt>${pill(PAY.ach)}</dt><dd>${money(m.ach + m.paid_off_ach)}</dd>` : ''}
         <dt>${pill(PAY.account)}</dt><dd>${money(m.account)} <small class="mut">charged to accounts today</small></dd>
         <dt>${pill(PAY.finance)}</dt><dd>${money(m.finance)}${m.dealer_fee ? ` · dealer fees ${money(m.dealer_fee)}` : ''} <small class="mut">waiting on the lender's ACH</small></dd>
+        ${m.refund_cash || m.refund_card || m.shopcheck || m.refund_account ? `<dt>${pill(['Refunds', 'c-r'])}</dt><dd>${[m.refund_cash && `${money(m.refund_cash)} cash from the drawer (taken off the cash above)`, m.refund_card && `${money(m.refund_card)} back on cards`, m.shopcheck && `${money(-m.shopcheck)} by shop check`, m.refund_account && `${money(m.refund_account)} taken off accounts`].filter(Boolean).join('<br>')}</dd>` : ''}
         ${m.lender_received ? `<dt>Lender money arrived</dt><dd>${money(m.lender_received)}</dd>` : ''}
       </dl><p class="hint">Charges and lender money are not in the drawer. See <a href="#/owed">Owed to us</a>.</p></div>
       ${d.checks.length ? `<div class="panel" style="margin-top:16px"><h3>Checks in the drawer</h3><table class="wtbl"><tbody>${d.checks.map(k => `<tr><td>${k.check_no ? '#' + esc(k.check_no) : 'no #'}</td><td>${esc(k.customer_name || 'Walk-in')} · S-${k.sale_number}</td><td class="n">${money(k.amount)}</td></tr>`).join('')}</tbody></table></div>` : ''}

@@ -12,7 +12,7 @@ const LOCAL_DATE = col => `(${col} AT TIME ZONE '${TZ}')::date`;
 const cents = n => Math.round(Number(n || 0) * 100) / 100;
 
 const METHODS = ['cash', 'check', 'card', 'account', 'ach', 'finance'];
-const METHOD_NAMES = { cash: 'Cash', check: 'Check', card: 'Card', account: 'Charged to account', ach: 'ACH / bank transfer', finance: 'Lender financing' };
+const METHOD_NAMES = { cash: 'Cash', check: 'Check', card: 'Card', account: 'Charged to account', ach: 'ACH / bank transfer', finance: 'Lender financing', shopcheck: 'Shop check', credit: 'Return credit' };
 const LINE_KINDS = ['equipment', 'part', 'accessory', 'service', 'labor', 'fee'];
 const CATEGORIES = ['equipment', 'part', 'accessory', 'service'];
 
@@ -117,7 +117,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
 
   // ---------- Sales ----------
 
-  const SALE_COLS = `s.id, s.number, s.kind, s.valid_until, s.from_id, s.converted_to, (s.kind = 'estimate' AND s.status = 'open' AND s.valid_until < ${LOCAL_DATE('now()')}) AS expired,
+  const SALE_COLS = `s.id, s.number, s.kind, s.return_of, s.return_reason, s.valid_until, s.from_id, s.converted_to, (s.kind = 'estimate' AND s.status = 'open' AND s.valid_until < ${LOCAL_DATE('now()')}) AS expired,
     c.alert_note AS customer_alert, c.credit_limit AS customer_credit_limit,
     COALESCE((SELECT sum(p.amount) FROM payments p JOIN sales s2 ON s2.id = p.sale_id WHERE s2.customer_id = c.id AND p.method = 'account' AND p.status = 'pending'), 0) AS customer_owed,
     s.customer_id, s.wo_id, s.status, s.tax_mode, s.tax_rate, s.ag_number, s.ag_expired_ok,
@@ -158,6 +158,14 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       s.warranty_claims = s.repairs.flatMap(r => r.warranty_claims);
     }
     s.ag_status = agStatus(s.customer_ag_number, s.customer_ag_expires);
+    // Returns: on a sale, what's been brought back; on a return, the sale it came from
+    s.returns = await q(`SELECT id, number, total, paid_at, return_reason FROM sales WHERE return_of=$1 AND status='paid' ORDER BY id`, [id]);
+    if (s.returns.length) {
+      const back = await q(`SELECT l.return_of AS line_id, -sum(l.qty)::float AS qty FROM sale_lines l JOIN sales r ON r.id = l.sale_id
+        WHERE r.return_of=$1 AND r.status='paid' AND l.return_of IS NOT NULL GROUP BY l.return_of`, [id]);
+      for (const l of s.lines) l.returned_qty = (back.find(b => b.line_id === l.id) || {}).qty || 0;
+    } else for (const l of s.lines) l.returned_qty = 0;
+    if (s.return_of) s.return_of_sale = (await q('SELECT id, number, paid_at FROM sales WHERE id=$1', [s.return_of]))[0] || null;
     return s;
   }
   function agStatus(num, exp) {
@@ -198,7 +206,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       where = `(s.number = $1 OR c.name ILIKE $2 OR c.company ILIKE $2 OR EXISTS (SELECT 1 FROM customer_phones p WHERE p.customer_id = c.id AND p.phone LIKE $3)
         OR EXISTS (SELECT 1 FROM sale_lines l WHERE l.sale_id = s.id AND (l.serial ILIKE $2 OR l.part_no ILIKE $2 OR l.description ILIKE $2)))`;
       params = [num, `%${qs}%`, `%${qs.replace(/\D/g, '') || 'x'}%`];
-    } else where = `s.kind = 'sale' AND (s.status = 'open' OR ${LOCAL_DATE('COALESCE(s.paid_at, s.created_at)')} = ${LOCAL_DATE('now()')})`;
+    } else where = `s.kind IN ('sale','return') AND (s.status = 'open' OR ${LOCAL_DATE('COALESCE(s.paid_at, s.created_at)')} = ${LOCAL_DATE('now()')})`;
     res.json(await db.all(`SELECT ${SALE_COLS} ${SALE_FROM} WHERE ${where} ORDER BY s.id DESC LIMIT 200`, params));
   }));
 
@@ -647,6 +655,8 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       const s = (await c.query(`SELECT s.*, ${LOCAL_DATE('s.paid_at')} AS paid_date FROM sales s WHERE id=$1 FOR UPDATE`, [id])).rows[0];
       if (!s) throw new Bad('Sale not found.', 404);
       if (s.status === 'void') throw new Bad('Already voided.');
+      if (s.kind === 'return') throw new Bad('A return cannot be voided. To undo it, ring the items up on a new sale.');
+      if (s.status === 'paid' && (await c.query("SELECT 1 FROM sales WHERE return_of=$1 AND status='paid'", [id])).rowCount) throw new Bad('Part of this sale was returned. Void is not possible; use another return instead.');
       if (s.status === 'paid') {
         if (!['manager', 'owner'].includes(req.staff.role)) throw new Bad('Ask a manager to void a finished sale.', 403);
         if ((await c.query('SELECT 1 FROM day_closes WHERE business_date=$1', [s.paid_date])).rowCount) {
@@ -664,6 +674,87 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     res.json(await loadSale(id));
   }));
 
+  // ---------- Returns and refunds ----------
+  // Bring back some or all of a paid sale: the lines come back as minus quantities (into stock if ticked)
+  // and the money goes back as a minus payment: cash from the drawer, back on the card, a shop check, or off their account.
+  r.post('/sales/:id/return', counter, wrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    const reason = str(b.reason, 300);
+    if (!reason) throw new Bad('Pick or type why it is coming back.');
+    const how = b.how;
+    if (!['cash', 'card', 'shopcheck', 'account'].includes(how)) throw new Bad('Pick how the money goes back.');
+    const ref = how === 'card' ? noCardNumbers(str(b.ref, 60)) : str(b.ref, 60);
+    const checkNo = str(b.check_no, 30);
+    if (how === 'shopcheck' && !checkNo) throw new Bad('Type the number of the check you are writing.');
+    let rid;
+    await db.tx(async c => {
+      const s = (await c.query('SELECT * FROM sales WHERE id=$1 FOR UPDATE', [id])).rows[0];
+      if (!s) throw new Bad('Sale not found.', 404);
+      if (s.kind !== 'sale' || s.status !== 'paid') throw new Bad('Only a paid sale can be returned.');
+      const lines = (await c.query('SELECT * FROM sale_lines WHERE sale_id=$1', [id])).rows;
+      const back = (await c.query(`SELECT l.return_of AS line_id, -sum(l.qty) AS qty FROM sale_lines l JOIN sales r ON r.id = l.sale_id
+        WHERE r.return_of=$1 AND r.status='paid' AND l.return_of IS NOT NULL GROUP BY l.return_of`, [id])).rows;
+      const want = (Array.isArray(b.lines) ? b.lines : []).map(x => ({ line: lines.find(l => l.id === Number(x.line_id)), qty: Number(x.qty), restock: !!x.restock })).filter(x => x.line && x.qty > 0);
+      if (!want.length) throw new Bad('Pick what is coming back and how many.');
+      for (const w of want) {
+        const left = Number(w.line.qty) - Number((back.find(x => x.line_id === w.line.id) || {}).qty || 0);
+        if (w.qty > left + 1e-9) throw new Bad(`Only ${left} of "${w.line.description}" can still come back.`);
+      }
+      rid = (await c.query(`INSERT INTO sales(kind, customer_id, status, tax_mode, tax_rate, ag_number, exempt_note, created_by, return_of, return_reason, notes)
+        VALUES ('return',$1,'open',$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+        [s.customer_id, s.tax_mode, s.tax_rate, s.ag_number, s.exempt_note, req.staff.id, id, reason, `Return from S-${s.number}: ${reason}`])).rows[0].id;
+      for (const w of want) {
+        const l = w.line;
+        await c.query(`INSERT INTO sale_lines(sale_id, item_id, kind, part_no, description, serial, qty, list_price, price, taxable, return_of, restock)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [rid, l.item_id, l.kind, l.part_no, l.description, l.serial, -w.qty, l.list_price, l.price, l.taxable, l.id, !!(w.restock && l.item_id)]);
+      }
+      await recalc(c, rid);
+      const total = Number((await c.query('SELECT total FROM sales WHERE id=$1', [rid])).rows[0].total);
+      const amt = cents(-total);
+      if (!(amt > 0)) throw new Bad('Nothing to refund on those lines.');
+      if (how === 'account') {
+        // Take it off what they owe on account, oldest charges first
+        if (!s.customer_id) throw new Bad('A walk-in sale cannot go back on an account.');
+        const owed = (await c.query(`SELECT p.* FROM payments p JOIN sales x ON x.id = p.sale_id WHERE x.customer_id=$1 AND p.method='account' AND p.status='pending'
+          AND p.amount > 0 AND x.status <> 'void' ORDER BY p.created_at FOR UPDATE OF p`, [s.customer_id])).rows;
+        const owes = cents(owed.reduce((t, p) => t + Number(p.amount), 0));
+        if (amt > owes + 0.001) throw new Bad(`They only owe ${owes.toFixed(2)} on account. Give the rest back another way, or return fewer.`);
+        let left = amt;
+        for (const p of owed) {
+          if (left <= 0) break;
+          const use = cents(Math.min(left, Number(p.amount)));
+          if (use >= Number(p.amount)) {
+            await c.query("UPDATE payments SET status='received', received_on=CURRENT_DATE, received_amount=amount, settled_method='credit', settled_by=$2, ref=$3 WHERE id=$1", [p.id, req.staff.id, 'Return']);
+          } else {
+            await c.query('UPDATE payments SET amount = amount - $2 WHERE id=$1', [p.id, use]);
+            await c.query(`INSERT INTO payments(sale_id, method, amount, status, received_on, received_amount, settled_method, settled_by, ref, created_by, created_at)
+              VALUES ($1,'account',$2,'received',CURRENT_DATE,$2,'credit',$3,'Return',$4,$5)`, [p.sale_id, use, req.staff.id, p.created_by, p.created_at]);
+          }
+          left = cents(left - use);
+        }
+        await c.query(`INSERT INTO payments(sale_id, method, amount, status, received_on, received_amount, settled_method, ref, created_by)
+          VALUES ($1,'account',$2,'received',CURRENT_DATE,$2,'credit','Taken off their account',$3)`, [rid, -amt, req.staff.id]);
+      } else {
+        await c.query('INSERT INTO payments(sale_id, method, amount, check_no, ref, created_by) VALUES ($1,$2,$3,$4,$5,$6)', [rid, how, -amt, checkNo, ref, req.staff.id]);
+      }
+      // Into stock, for the lines ticked
+      await c.query(`UPDATE items i SET on_hand = i.on_hand - x.qty, updated_at = now()
+        FROM (SELECT item_id, sum(qty) AS qty FROM sale_lines WHERE sale_id=$1 AND item_id IS NOT NULL AND restock GROUP BY item_id) x WHERE i.id = x.item_id`, [rid]);
+      // A used machine that comes back is for sale again
+      for (const w of want.filter(x => x.line.kind === 'equipment')) {
+        await c.query(`UPDATE used_units SET status='for_sale', sale_id=NULL, sold_on=NULL, sold_price=NULL, updated_at=now()
+          WHERE sale_id=$1 AND $2 LIKE '%stock U-' || number || '%'`, [id, w.line.description]);
+        if (w.line.serial) await c.query("UPDATE units SET source = left(source || ' · returned R-' || (SELECT number FROM sales WHERE id=$2), 200) WHERE sale_line_id=$1", [w.line.id, rid]);
+      }
+      await c.query("UPDATE sales SET status='paid', paid_at=now() WHERE id=$1", [rid]);
+    });
+    const r2 = await loadSale(rid);
+    await log(req.staff.id, 'sale_return', `R-${r2.number} from S-${r2.return_of_sale.number}: ${(-r2.total).toFixed(2)} by ${METHOD_NAMES[how]} (${reason})`);
+    res.json(r2);
+  }));
+
   // ---------- Money still coming: charge accounts and lenders ----------
 
   r.get('/receivables', counter, wrap(async (req, res) => {
@@ -672,7 +763,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
          ${LOCAL_DATE('p.created_at')} AS sale_date,
          (SELECT phone FROM customer_phones x WHERE x.customer_id = c.id ORDER BY position LIMIT 1) AS customer_phone
        FROM payments p JOIN sales s ON s.id = p.sale_id LEFT JOIN customers c ON c.id = s.customer_id
-       WHERE p.status = 'pending' AND s.status <> 'void' ${req.query.customer_id ? 'AND s.customer_id = $1' : ''}
+       WHERE p.status = 'pending' AND p.amount > 0 AND s.status <> 'void' ${req.query.customer_id ? 'AND s.customer_id = $1' : ''}
        ORDER BY p.created_at`, req.query.customer_id ? [Number(req.query.customer_id)] : []));
   }));
 
@@ -710,6 +801,10 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       `SELECT p.method, p.status, sum(p.amount) AS amount, sum(p.dealer_fee) AS dealer_fee, count(*)::int AS n
        FROM payments p JOIN sales s ON s.id = p.sale_id
        WHERE s.status <> 'void' AND ${LOCAL_DATE('p.created_at')} = $1 GROUP BY p.method, p.status`, [date]);
+    // Money given back on returns today (minus payments)
+    const refunds = (await db.all(
+      `SELECT p.method, -sum(p.amount) AS amount FROM payments p JOIN sales s ON s.id = p.sale_id
+       WHERE s.kind = 'return' AND s.status = 'paid' AND p.amount < 0 AND ${LOCAL_DATE('p.created_at')} = $1 GROUP BY p.method`, [date]));
     // Old charges paid off today, and lender money that arrived today
     const settled = await db.all(
       `SELECT p.settled_method AS method, p.method AS was, sum(p.received_amount) AS amount, count(*)::int AS n
@@ -734,16 +829,18 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
     return {
       date, sales, close, open_sales: openCount, float: close ? close.float_amount : fl,
       totals: {
-        sales: cents(paid.reduce((t, s) => t + s.total, 0)), count: paid.length,
+        sales: cents(paid.reduce((t, s) => t + s.total, 0)), count: paid.filter(s => s.kind !== 'return').length,
         tax: cents(paid.reduce((t, s) => t + s.tax, 0)),
         taxable: cents(paid.filter(s => s.tax_mode === 'tax').reduce((t, s) => t + s.taxable_sub, 0)),
         ag_exempt: cents(paid.filter(s => s.tax_mode === 'ag').reduce((t, s) => t + s.subtotal, 0)),
         other_exempt: cents(paid.filter(s => s.tax_mode === 'exempt').reduce((t, s) => t + s.subtotal, 0)),
-        voids: sales.filter(s => s.status === 'void').length
+        voids: sales.filter(s => s.status === 'void').length,
+        returns: paid.filter(s => s.kind === 'return').length, refunded: cents(-paid.filter(s => s.kind === 'return').reduce((t, s) => t + s.total, 0))
       },
       money: {
         cash: by('cash'), check: by('check'), card: by('card'), ach: by('ach'),
-        account: by('account'), finance: by('finance'),
+        account: by('account'), finance: by('finance'), shopcheck: by('shopcheck'),
+        refund_cash: sum(refunds, x => x.method === 'cash'), refund_card: sum(refunds, x => x.method === 'card'), refund_account: sum(refunds, x => x.method === 'account'),
         dealer_fee: cents(pays.filter(x => x.method === 'finance').reduce((t, x) => t + Number(x.dealer_fee || 0), 0)),
         paid_off_cash: paidOff('cash'), paid_off_check: paidOff('check'), paid_off_card: paidOff('card'), paid_off_ach: paidOff('ach'),
         lender_received: sum(settled, x => x.was === 'finance')
@@ -834,7 +931,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
       `SELECT p.id, p.amount, p.received_on, p.settled_method, p.ref, s.id AS sale_id, s.number AS sale_number, s.customer_id,
          ${LOCAL_DATE('p.created_at')} AS charge_date
        FROM payments p JOIN sales s ON s.id = p.sale_id
-       WHERE p.method = 'account' AND s.status <> 'void' ${customerId ? 'AND s.customer_id = $1' : ''}
+       WHERE p.method = 'account' AND p.amount > 0 AND s.status <> 'void' ${customerId ? 'AND s.customer_id = $1' : ''}
        ORDER BY p.created_at`, customerId ? [customerId] : []);
     const { start, end } = range;
     const days = d => Math.round((Date.parse(end) - Date.parse(d)) / 864e5);

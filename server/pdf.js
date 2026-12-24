@@ -9,7 +9,7 @@ const money = n => '$' + Number(n || 0).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))
 const fmtPhone = p => (p && p.length === 10 ? `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}` : p || '');
 const fmtWhen = d => (d ? new Date(d).toLocaleString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 const fmtDate = d => (d ? new Date(String(d).length === 10 ? d + 'T12:00:00' : d).toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', year: 'numeric' }) : '');
-const PAY = { cash: 'Cash', check: 'Check', card: 'Card', account: 'Charged to account', ach: 'ACH / bank transfer', finance: 'Lender financing' };
+const PAY = { cash: 'Cash', check: 'Check', card: 'Card', account: 'Charged to account', ach: 'ACH / bank transfer', finance: 'Lender financing', shopcheck: 'Shop check' };
 
 function make(title, draw) {
   return new Promise((resolve, reject) => {
@@ -55,9 +55,10 @@ function receipt(s, shop, signature) {
 // A sale charged to an account prints as an invoice
 function drawReceipt(doc, s, shop, signature) {
     const charged = s.payments.some(p => p.method === 'account');
-    const label = s.kind === 'estimate' ? 'Estimate' : s.kind === 'order' ? 'Sales order' : charged || s.wo_id ? 'Invoice' : 'Receipt';
-    const pre = s.kind === 'estimate' ? 'E' : s.kind === 'order' ? 'O' : 'S';
+    const label = s.kind === 'return' ? 'Return receipt' : s.kind === 'estimate' ? 'Estimate' : s.kind === 'order' ? 'Sales order' : charged || s.wo_id ? 'Invoice' : 'Receipt';
+    const pre = s.kind === 'return' ? 'R' : s.kind === 'estimate' ? 'E' : s.kind === 'order' ? 'O' : 'S';
     header(doc, shop, `${s.status === 'void' ? 'VOID · ' : ''}${label} ${pre}-${s.number}`, fmtWhen(s.paid_at || s.created_at));
+    if (s.kind === 'return') { doc.font('Helvetica-Bold').fontSize(11).text(`Returned from ${s.return_of_sale ? 'S-' + s.return_of_sale.number : 'an earlier sale'}. Reason: ${s.return_reason}`); doc.moveDown(0.4); }
     if (s.kind === 'estimate' && s.valid_until) { doc.font('Helvetica-Bold').fontSize(11).text(`Prices good until ${fmtDate(s.valid_until)} (90 days)`); doc.moveDown(0.4); }
     if (s.customer_id) {
       doc.font('Helvetica-Bold').fontSize(12).text(s.customer_name || '');
@@ -119,6 +120,7 @@ function drawReceipt(doc, s, shop, signature) {
     row(doc, s.tax_mode === 'tax' ? `Sales tax ${Number(s.tax_rate)}%` : s.tax_mode === 'ag' ? `No sales tax: Ag/Timber ${s.ag_number}` : `No sales tax: ${s.exempt_note}`, money(s.tax));
     row(doc, 'Total', money(s.total), { bold: true, size: 13, line: true });
     for (const p of s.payments) {
+      if (p.amount < 0) { row(doc, p.method === 'account' ? 'Taken off your account' : `Refunded: ${PAY[p.method]}${p.check_no ? ' #' + p.check_no : ''}`, money(-p.amount)); continue; }
       row(doc, `${PAY[p.method]}${p.check_no ? ' #' + p.check_no : ''}${p.lender ? ' · ' + p.lender : ''}${p.method === 'account' ? ' (to pay later)' : ''}`, money(p.amount));
       if (p.method === 'cash' && p.tendered > p.amount) row(doc, `Cash handed ${money(p.tendered)} · change`, money(p.tendered - p.amount));
     }

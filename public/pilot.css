@@ -367,3 +367,10 @@ a:focus-visible,summary:focus-visible,[tabindex]:focus-visible,td.ed:focus,[role
 td.ed:focus{outline-offset:-3px;background:#eefbea}
 .skiplink{position:absolute;left:8px;top:-80px;z-index:9999;min-height:48px;padding:0 16px;background:#2f6f3e;color:#fff;border-radius:10px}
 .skiplink:focus{top:8px}
+.retpanel{border-left:6px solid var(--cr)}
+.btnlink.c-r{background:var(--cr);border-color:var(--cr);color:#fff}
+.rettbl tr.off td{opacity:.5}
+.rettbl input.bad{border-color:var(--cr);background:#fde8e8}
+.retreason,.rethow{border:2px solid var(--c,var(--line));border-radius:10px;padding:10px 12px;margin:0;background:var(--ct,#fff);flex:1 1 200px}
+.retform .status-btns{display:flex;flex-direction:column;gap:6px}
+.retform .status-btns .rethow{flex:none;min-height:0;height:auto}

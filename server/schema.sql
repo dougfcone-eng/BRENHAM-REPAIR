@@ -740,3 +740,19 @@ CREATE TABLE IF NOT EXISTS customer_prices (
   saved_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (customer_id, item_id)
 );
+
+-- Returns and refunds: a return is its own receipt (kind 'return', R-number) with the returned lines as minus quantities
+-- and the refund as a minus payment, so the close of day, sales tax and stock all come out right.
+DO $$ BEGIN
+  ALTER TABLE sales DROP CONSTRAINT IF EXISTS sales_kind_check;
+  ALTER TABLE sales ADD CONSTRAINT sales_kind_check CHECK (kind IN ('sale','estimate','order','return'));
+  ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_amount_check;
+  ALTER TABLE payments ADD CONSTRAINT payments_amount_check CHECK (amount <> 0);
+  ALTER TABLE payments DROP CONSTRAINT IF EXISTS payments_method_check;
+  ALTER TABLE payments ADD CONSTRAINT payments_method_check CHECK (method IN ('cash','check','card','account','ach','finance','shopcheck'));
+END $$;
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS return_of integer REFERENCES sales(id) ON DELETE SET NULL;
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS return_reason text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS sales_return_of ON sales(return_of);
+ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS return_of integer REFERENCES sale_lines(id) ON DELETE SET NULL;
+ALTER TABLE sale_lines ADD COLUMN IF NOT EXISTS restock boolean NOT NULL DEFAULT false;

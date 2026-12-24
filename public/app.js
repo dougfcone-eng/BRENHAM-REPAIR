@@ -238,6 +238,7 @@ async function route(keep) {
     if (page === 'settings') return await pageSettings(id || 'me');
     if (page === 'sales') return await pageSales(id);
     if (page === 'sale') return await pageSale(Number(id));
+    if (page === 'return') return await pageReturn(id ? Number(id) : null);
     if (page === 'day') return await pageDay(id);
     if (page === 'owed') return await pageOwed();
     if (page === 'statements') return await pageStatements(id);

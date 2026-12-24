@@ -267,7 +267,7 @@ r.get('/customers/:id/bought', wrap(async (req, res) => {
   res.json(await db.all(`SELECT s.id AS sale_id, s.number, (COALESCE(s.paid_at, s.created_at) AT TIME ZONE 'America/Chicago')::date AS day,
       l.kind, l.part_no, l.description, l.serial, l.qty::float, l.price::float, round(l.qty * l.price, 2)::float AS amount, i.brand
     FROM sales s JOIN sale_lines l ON l.sale_id = s.id LEFT JOIN items i ON i.id = l.item_id
-    WHERE s.customer_id = $1 AND s.status = 'paid' AND s.kind = 'sale' AND l.kind <> 'fee'
+    WHERE s.customer_id = $1 AND s.status = 'paid' AND s.kind IN ('sale','return') AND l.kind <> 'fee'
       AND ($2::date IS NULL OR (COALESCE(s.paid_at, s.created_at) AT TIME ZONE 'America/Chicago')::date >= $2)
       AND ($3::date IS NULL OR (COALESCE(s.paid_at, s.created_at) AT TIME ZONE 'America/Chicago')::date <= $3)
     ORDER BY day DESC, s.number DESC, l.id LIMIT 5000`, [Number(req.params.id), from, to]));
