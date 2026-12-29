@@ -369,6 +369,53 @@ function supersedeHtml(i, q) {
   return i.old_part_nos ? `<span class="supersede sm">Replaces old # ${esc(i.old_part_nos.split('\n').join(', '))}</span>` : '';
 }
 
+// A "Part number" box that shows the part as it's typed. Put data-partfind on the input ("list" or "cost": which price
+// to fill in) and partBox() under it. One match fills in the form; more than one shows a list to tap.
+const partBox = () => '<div class="partres pick" aria-live="polite"></div><input type="hidden" name="item_id">';
+let partT;
+const partName = i => [i.brand, i.description].filter(Boolean).join(' ');
+function partFields(form, el) { return { desc: form.elements.description, price: form.elements[el.dataset.partfind === 'cost' ? 'cost' : 'price'], id: form.elements.item_id }; }
+// Take back what the last match filled in, but never what someone typed
+function partClear(form, el) {
+  const f = partFields(form, el);
+  for (const x of [f.desc, f.price]) if (x && x.dataset.auto !== undefined) { if (x.value === x.dataset.auto) x.value = ''; delete x.dataset.auto; }
+  if (f.id) f.id.value = '';
+}
+function partUse(form, el, i) {
+  partClear(form, el);
+  const f = partFields(form, el), amt = el.dataset.partfind === 'cost' ? i.cost : i.list_price;
+  const put = (x, v) => { if (x && !x.value.trim()) { x.value = v; x.dataset.auto = v; } };
+  put(f.desc, partName(i)); put(f.price, Number(amt).toFixed(2));
+  if (f.id) f.id.value = i.id;
+  form.querySelector('.partres').innerHTML = `<p class="partok"><b>✓ ${esc(partName(i))}</b> · ${money(amt)}${el.dataset.partfind === 'cost' ? ' our cost' : ''} · <b class="${i.on_hand > 0 ? '' : 'neg'}">${i.on_hand} on hand</b></p>`;
+}
+async function partLookup(el) {
+  const form = el.form, q = el.value.trim(), box = form.querySelector('.partres');
+  const kind = form.elements.kind?.value;
+  if (q.length < 2 || kind === 'labor' || kind === 'service') { box.innerHTML = ''; return; }
+  try {
+    const list = await GET('/items?q=' + encodeURIComponent(q));
+    if (!document.contains(el) || el.value.trim() !== q) return;
+    const n = partNorm(q);
+    const exact = n ? list.filter(i => partNorm(i.part_no) === n || partNorm(i.barcode) === n) : [];
+    if (exact.length === 1) return partUse(form, el, exact[0]);
+    app.cache.partHits = list;
+    box.innerHTML = list.slice(0, 8).map(i => `<div><p><b>${esc(partName(i))}</b><small>${i.part_no ? esc(i.part_no) + ' · ' : ''}${money(el.dataset.partfind === 'cost' ? i.cost : i.list_price)} · ${i.on_hand} on hand</small>${supersedeHtml(i, q)}</p>
+      <button type="button" class="sm pri" data-act="partuse" data-id="${i.id}">Use</button></div>`).join('') || '<p class="hint">Not in inventory. Type the description yourself.</p>';
+  } catch (e) { box.innerHTML = ''; }
+}
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (el.dataset.partfind === undefined) return;
+  clearTimeout(partT);
+  partClear(el.form, el);
+  partT = setTimeout(() => partLookup(el), 200);
+});
+document.addEventListener('change', e => {
+  const el = e.target.name === 'kind' && e.target.form?.querySelector('[data-partfind]');
+  if (el) { partClear(e.target.form, el); partLookup(el); }
+});
+
 // Parts by machine model (blades, belts, filters, plugs): from the shop's list in Inventory
 const MP_KIND = { blade: 'Blade', 'deck belt': 'Deck belt', 'drive belt': 'Drive belt', 'air filter': 'Air filter', 'oil filter': 'Oil filter', 'hydro filter': 'Hydro filter', 'fuel filter': 'Fuel filter', 'spark plug': 'Spark plug', 'service kit': 'Service kit', other: 'Part' };
 let mpT;
@@ -677,7 +724,8 @@ async function pageRepair(id) {
           ${open ? '<div id="mpbox" class="mpbox"></div>' : ''}
           <form data-form="line" style="margin-top:10px">
             <div class="row"><label>Type<select name="kind"><option value="part">Part</option><option value="labor">Labor (hours)</option><option value="service">Service</option></select></label>
-              <label>Part number<input name="part_no" autocapitalize="characters"></label></div>
+              <label>Part number<input name="part_no" data-partfind="list" autocomplete="off" autocapitalize="characters" placeholder="Scan or type"></label></div>
+            ${partBox()}
             <div class="row"><label>Description<input name="description"></label><label>Qty or hours<input name="qty" inputmode="decimal" value="1"></label><label>Price each ($)<input name="price" inputmode="decimal"></label></div>
             <label class="chk"><input type="checkbox" name="warranty" ${warrantyNow ? 'checked' : ''}> Covered by warranty</label>
             <button>Add</button>
@@ -1318,6 +1366,12 @@ async function runImport(commit) {
 // ---------- Taps and forms ----------
 
 const ACT = {
+  partuse: (d, btn) => {
+    const form = btn.closest('form'), el = form.querySelector('[data-partfind]');
+    const i = (app.cache.partHits || []).find(x => x.id === Number(d.id)); if (!i) return;
+    el.value = i.part_no || el.value;
+    partUse(form, el, i);
+  },
   reload: () => location.reload(),
   // Loads the newest version of the app and fresh data (no browser button in the home-screen app)
   hardrefresh: async () => {
@@ -1682,7 +1736,7 @@ FORM.cofsave = async f => { try { await api('PUT', `/customers/${app.cache.cust.
 ACT.chainadd = async d => {
   try {
     const it = await findItemByPart(d.pn);
-    await POST(`/work-orders/${app.cache.wo.id}/lines`, { kind: 'part', part_no: it ? it.part_no : d.pn, description: it ? it.description : d.desc, qty: 1, price: it ? it.price : 0 });
+    await POST(`/work-orders/${app.cache.wo.id}/lines`, { kind: 'part', part_no: it ? it.part_no : d.pn, description: it ? partName(it) : d.desc, qty: 1, price: it ? it.list_price : 0, item_id: it ? it.id : null });
     toast(it ? `Added ${it.description}` : 'Added. Not in inventory: type the price on the line.');
     refresh();
   } catch (e) { oops(e); }
@@ -1690,7 +1744,7 @@ ACT.chainadd = async d => {
 ACT.mpaddwo = async d => {
   const r = (app.cache.mpRows || []).find(x => x.id === Number(d.id)); if (!r) return;
   try {
-    await POST(`/work-orders/${app.cache.wo.id}/lines`, { kind: 'part', part_no: r.part_no, description: r.description, qty: r.qty, price: r.item_id ? r.list_price : 0 });
+    await POST(`/work-orders/${app.cache.wo.id}/lines`, { kind: 'part', part_no: r.part_no, description: r.description, qty: r.qty, price: r.item_id ? r.list_price : 0, item_id: r.item_id || null });
     toast(r.item_id ? 'Added' : 'Added. Not in inventory: type the price on the line.');
     refresh();
   } catch (e) { oops(e); }

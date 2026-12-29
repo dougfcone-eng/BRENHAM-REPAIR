@@ -3,6 +3,7 @@
 const express = require('express');
 const db = require('./db');
 const auth = require('./auth');
+const { findPart } = require('./repair-stock');
 
 const cents = n => Math.round(Number(n || 0) * 100) / 100;
 // Columns of each upload file. A heading row only when the supplier's template has one; Windows line endings; UTF-8 without a byte-order mark.
@@ -78,6 +79,7 @@ module.exports = function purchasingRoutes({ Bad, wrap, str, log }) {
   async function addLine(c, poId, b) {
     let it = null;
     if (b.item_id) it = (await c.query('SELECT * FROM items WHERE id=$1', [Number(b.item_id)])).rows[0];
+    else it = await findPart(c, str(b.part_no, 60));
     const part = str(b.part_no, 60) || it?.part_no || '';
     const desc = str(b.description, 200) || it?.description || '';
     if (!part) throw new Bad('Each line needs a part number to order.');

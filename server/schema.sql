@@ -793,3 +793,6 @@ CREATE TABLE IF NOT EXISTS inv_count_lines (
   counted_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (count_id, item_id)
 );
+-- Repair parts tied to inventory. stock_out: how many of a warranty part have come out of stock (paid parts come out through the sale)
+ALTER TABLE wo_lines ADD COLUMN IF NOT EXISTS item_id integer REFERENCES items(id) ON DELETE SET NULL;
+ALTER TABLE wo_lines ADD COLUMN IF NOT EXISTS stock_out numeric(10,2) NOT NULL DEFAULT 0;

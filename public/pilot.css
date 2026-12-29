@@ -160,6 +160,10 @@ button.update-ready{background:var(--cg) !important;color:#fff !important;border
 .chainrow{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card);font-size:16px}
 .chainhint{margin:6px 0 10px}
 .mx [hidden]{display:none!important}
+.partres:empty{display:none}
+.partres{margin-top:4px}
+.partres .partok{margin:4px 0;padding:10px 12px;border-radius:8px;border-left:6px solid var(--cg);background:#eaf6ec;font-size:17px}
+.partres .neg{color:var(--cr)}
 .supersede{display:block;margin-top:3px;font-size:15px;color:var(--co,#a0561c);font-weight:600}
 .supersede.sm{font-weight:400;font-size:14px;color:var(--mut)}
 .supersede s{opacity:.75}
