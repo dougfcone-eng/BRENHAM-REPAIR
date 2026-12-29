@@ -1407,8 +1407,8 @@ async function pageUsed(id) {
       <div>
         <div class="panel"><h3>Parts, labor and upgrades put into it</h3>
           ${u.costs.length ? `<div class="scroll"><table class="wtbl"><thead><tr><th>What</th><th class="n">Qty / hrs</th><th class="n">Cost each</th><th class="n">Total</th><th></th></tr></thead><tbody>
-            ${u.costs.map(x => `<tr><td><b>${USED_KIND[x.kind]}</b> · ${esc(x.description)}${x.part_no ? ` <span class="mono">${esc(x.part_no)}</span>` : ''}<br><small class="mut">${esc(x.staff_name || '')} · ${fmtDate(x.created_at)}</small></td><td class="n">${x.qty}</td><td class="n">${money(x.cost)}</td><td class="n">${money(x.qty * x.cost)}</td>
-              <td>${!sold ? `<button class="sm" data-act="usedcostdel" data-id="${x.id}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing put into it yet.</p>'}
+            ${u.costs.map(x => `<tr><td><b>${USED_KIND[x.kind]}</b> · ${esc(x.description)}${x.part_no ? ` <span class="mono">${esc(x.part_no)}</span>` : ''}<br><small class="mut">${esc(x.staff_name || '')} · ${fmtDate(x.created_at)}</small>${x.kind !== 'labor' && x.part_no ? `<br>${pill(Number(x.stock_out) ? ['Taken from stock', 'c-g'] : ['Stock not changed', 'c-y'])}` : ''}</td><td class="n">${x.qty}</td><td class="n">${money(x.cost)}</td><td class="n">${money(x.qty * x.cost)}</td>
+              <td>${!sold ? `<button class="sm" data-act="usedcostdel" data-id="${x.id}" data-back="${Number(x.stock_out) || ''}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing put into it yet.</p>'}
           ${!sold ? `<form data-form="usedcost" style="margin-top:10px">
             <div class="row"><label>Kind<select name="kind">${Object.entries(USED_KIND).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select></label><label>Part number<input name="part_no" data-partfind="cost" autocomplete="off" autocapitalize="characters" placeholder="Fills our cost from inventory"></label></div>${partBox()}
             <div class="row"><label>What was done or put on<input name="description" placeholder="e.g. New blades, rear tires, seat"></label><label>Qty or hours<input name="qty" inputmode="decimal" value="1"></label><label>Our cost each ($)<input name="cost" inputmode="decimal" placeholder="Blank = inventory cost or labor rate"></label></div>
@@ -1447,8 +1447,8 @@ FORM.usedsave = async (f, form) => {
     else { const u = await POST('/used', f); toast(`Added U-${u.number}`); location.hash = '#/used/' + u.id; }
   } catch (e) { oops(e); }
 };
-FORM.usedcost = async f => { try { await POST(`/used/${app.cache.used.id}/costs`, f); toast('Added'); refresh(); } catch (e) { oops(e); } };
-ACT.usedcostdel = async d => { if (!confirm('Remove this cost?')) return; try { await api('DELETE', '/used-costs/' + d.id); refresh(); } catch (e) { oops(e); } };
+FORM.usedcost = async f => { try { const x = await POST(`/used/${app.cache.used.id}/costs`, f); toast(Number(x.stock_out) ? `Added. ${x.stock_out} taken from stock` : x.kind !== 'labor' && x.part_no ? 'Added. Stock not changed: part number not matched' : 'Added'); refresh(); } catch (e) { oops(e); } };
+ACT.usedcostdel = async d => { if (!confirm(d.back ? `Remove this? ${d.back} will go back into stock.` : 'Remove this cost?')) return; try { await api('DELETE', '/used-costs/' + d.id); refresh(); } catch (e) { oops(e); } };
 ACT.usedsell = async () => { try { const s = await POST(`/used/${app.cache.used.id}/sell`, {}); location.hash = '#/sale/' + s.id; } catch (e) { oops(e); } };
 
 // ---------- Reports: Unit sales analysis (manager and owner) ----------

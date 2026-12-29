@@ -4,6 +4,7 @@
 const express = require('express');
 const db = require('./db');
 const auth = require('./auth');
+const { findPart, moveOut } = require('./repair-stock');
 
 const cents = n => Math.round(Number(n || 0) * 100) / 100;
 const STATUSES = ['prep', 'for_sale', 'sold', 'scrapped'];
@@ -105,23 +106,40 @@ module.exports = function usedRoutes({ Bad, wrap, str, log, dateOrNull }) {
     const u = await db.one('SELECT number, status FROM used_units WHERE id=$1', [id]);
     if (!u) throw new Bad('Used unit not found.', 404);
     const kind = KINDS.includes(b.kind) ? b.kind : 'part';
-    const qty = Number(b.qty) || 1;
+    const qty = cents(b.qty) || 1;
     let cost = b.cost === '' || b.cost == null ? null : cents(b.cost);
-    let desc = str(b.description, 200), pn = str(b.part_no, 60);
+    let desc = str(b.description, 200);
+    const pn = str(b.part_no, 60);
     if (kind === 'labor' && cost === null) cost = Number((await db.one("SELECT value FROM settings WHERE key='used_labor_rate'"))?.value ?? 95);
-    if (kind !== 'labor' && cost === null && pn) {
-      const it = await db.one(`SELECT cost, description FROM items WHERE regexp_replace(upper(part_no), '[^A-Z0-9]', '', 'g') = regexp_replace(upper($1), '[^A-Z0-9]', '', 'g') LIMIT 1`, [pn]);
-      if (it) { cost = Number(it.cost); desc = desc || it.description; }
+    // A part we stock comes out of stock now. An unknown or unclear part number is saved, but stock is left alone.
+    let it = null;
+    if (kind !== 'labor') {
+      if (Number(b.item_id)) it = await db.one("SELECT * FROM items WHERE id=$1 AND active AND category IN ('part','accessory')", [Number(b.item_id)]);
+      if (!it && pn) it = await findPart({ query: db.q }, pn);
     }
-    if (cost === null) throw new Bad('Type what it cost us.');
+    if (it) { cost = cost ?? Number(it.cost); desc = desc || it.description; }
+    if (it && qty < 0) throw new Bad('Type how many were put on. To put a part back in stock, tap Remove next to it.');
+    if (cost === null) throw new Bad(pn ? `"${pn}" doesn't match one part in inventory. Type what it cost us to add it anyway.` : 'Type what it cost us.');
     if (!desc && kind === 'labor') desc = 'Shop labor';
     if (!desc) throw new Bad('Type what was done or put on.');
-    const x = await db.one('INSERT INTO used_costs(used_id, kind, part_no, description, qty, cost, staff_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *', [id, kind, pn, desc, qty, cost, req.staff.id]);
-    await db.q('UPDATE used_units SET updated_at=now() WHERE id=$1', [id]);
+    const x = await db.tx(async c => {
+      const out = it ? await moveOut(c, it.id, qty, 'used_unit', `Used machine U-${u.number}`, req.staff.id) : false;
+      const row = (await c.query('INSERT INTO used_costs(used_id, kind, part_no, description, qty, cost, staff_id, item_id, stock_out) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *',
+        [id, kind, it?.part_no || pn, desc, qty, cost, req.staff.id, out ? it.id : null, out ? qty : 0])).rows[0];
+      await c.query('UPDATE used_units SET updated_at=now() WHERE id=$1', [id]);
+      return row;
+    });
     res.json(x);
   }));
   r.delete('/used-costs/:id', counter, wrap(async (req, res) => {
-    const x = await db.one('DELETE FROM used_costs WHERE id=$1 RETURNING *', [Number(req.params.id)]);
+    const x = await db.tx(async c => {
+      const row = (await c.query('DELETE FROM used_costs WHERE id=$1 RETURNING *', [Number(req.params.id)])).rows[0];
+      if (row && row.item_id && Number(row.stock_out)) {
+        const u = (await c.query('SELECT number FROM used_units WHERE id=$1', [row.used_id])).rows[0];
+        await moveOut(c, row.item_id, -Number(row.stock_out), 'used_unit', `Taken off used machine U-${u.number}`, req.staff.id);
+      }
+      return row;
+    });
     if (x) await log(req.staff.id, 'used_cost_delete', `unit ${x.used_id}: ${x.description} ${x.qty} x ${x.cost}`);
     res.json({ ok: true });
   }));
