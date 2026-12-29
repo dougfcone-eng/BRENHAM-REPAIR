@@ -4,7 +4,7 @@ const express = require('express');
 const db = require('./db');
 const auth = require('./auth');
 
-const REASONS = { damaged: 'Damaged', lost: 'Lost or missing', found: 'Found', shop_use: 'Used in the shop', supplier_return: 'Sent back to the supplier', correction: 'Count was wrong', other: 'Other', count: 'Physical count', item_edit: 'Changed on the item', warranty_repair: 'Used on a warranty repair' };
+const REASONS = { damaged: 'Damaged', lost: 'Lost or missing', found: 'Found', shop_use: 'Used in the shop', supplier_return: 'Sent back to the supplier', correction: 'Count was wrong', other: 'Other', count: 'Physical count', item_edit: 'Changed on the item', warranty_repair: 'Used on a warranty repair', used_unit: 'Put into a used machine' };
 const num = v => Math.round(Number(v) * 100) / 100;
 
 module.exports = ({ Bad, wrap, str, log }) => {
@@ -27,7 +27,7 @@ module.exports = ({ Bad, wrap, str, log }) => {
   r.post('/items/:id/adjust', counter, wrap(async (req, res) => {
     const b = req.body || {};
     const reason = b.reason;
-    if (!REASONS[reason] || ['count', 'item_edit', 'warranty_repair'].includes(reason)) throw new Bad('Pick why the count is changing.');
+    if (!REASONS[reason] || ['count', 'item_edit', 'warranty_repair', 'used_unit'].includes(reason)) throw new Bad('Pick why the count is changing.');
     const note = str(b.note, 200);
     if (reason === 'other' && !note) throw new Bad('Type what happened.');
     let out;
