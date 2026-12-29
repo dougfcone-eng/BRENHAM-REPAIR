@@ -6,6 +6,7 @@ const express = require('express');
 const db = require('./db');
 const auth = require('./auth');
 const pdf = require('./pdf');
+const repairStock = require('./repair-stock');
 
 const TZ = 'America/Chicago';
 const LOCAL_DATE = col => `(${col} AT TIME ZONE '${TZ}')::date`;
@@ -291,10 +292,11 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
 
   async function addRepairLines(c, saleId, woId) {
     await c.query('INSERT INTO sale_wos(sale_id, wo_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [saleId, woId]);
+    await repairStock.linkParts(c, woId);
     const lines = (await c.query('SELECT * FROM wo_lines WHERE wo_id=$1 AND NOT warranty ORDER BY id', [woId])).rows;
     for (const l of lines) {
-      await c.query(`INSERT INTO sale_lines(sale_id, kind, part_no, description, qty, list_price, price, taxable, wo_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$6,true,$7)`, [saleId, l.kind, l.part_no, l.description || (l.kind === 'labor' ? 'Labor' : ''), l.qty, l.price, woId]);
+      await c.query(`INSERT INTO sale_lines(sale_id, item_id, kind, part_no, description, qty, list_price, price, taxable, wo_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$7,true,$8)`, [saleId, l.item_id, l.kind, l.part_no, l.description || (l.kind === 'labor' ? 'Labor' : ''), l.qty, l.price, woId]);
     }
   }
   // Several repairs for one customer on one invoice: all the totals, and each repair's report
@@ -407,7 +409,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
         const it = (await c.query('SELECT * FROM items WHERE id=$1 AND active', [Number(b.item_id)])).rows[0];
         if (!it) throw new Bad('Item not found.', 404);
         // Same item again: add one more instead of a second line
-        const same = (await c.query("SELECT id FROM sale_lines WHERE sale_id=$1 AND item_id=$2 AND serial=''", [id, it.id])).rows[0];
+        const same = (await c.query("SELECT id FROM sale_lines WHERE sale_id=$1 AND item_id=$2 AND serial='' AND wo_id IS NULL", [id, it.id])).rows[0];
         if (same && it.category !== 'equipment') {
           await c.query('UPDATE sale_lines SET qty = qty + 1 WHERE id=$1', [same.id]);
           await recalc(c, id);
@@ -508,6 +510,7 @@ module.exports = function salesRoutes({ Bad, wrap, str, log, numOrNull, dateOrNu
         await c.query("UPDATE work_orders SET status='picked_up', closed_at=now(), updated_at=now() WHERE id=$1", [woId]);
         await c.query("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",
           [woId, staffId, `Paid on sale S-${s.number} and picked up (tag ${w.tag} is free again)`]);
+        await repairStock.settleWarranty(c, woId, staffId);
       }
     }
     return true;

@@ -74,7 +74,7 @@ async function pageOrderNew(custId, woId) {
         <label>Scan a barcode, or type a part number or name<input id="oitemq" data-act-input="orditem" autocomplete="off" placeholder="Part #, barcode or name" enterkeyhint="search"></label>
         <div id="oitemresults" class="pick"></div>
         <p class="hint" style="margin-top:4px">Pick it from the list to fill in the part, or type it below if it's not in the list.</p>
-        <div class="row"><label>What part?<input name="description" required placeholder="e.g. Deck belt for 60 in Lazer Z"></label><label>Part number<input name="part_no" autocapitalize="characters"></label></div>
+        <div class="row"><label>What part?<input name="description" required placeholder="e.g. Deck belt for 60 in Lazer Z"></label><label>Part number<input name="part_no" data-partfind="list" autocomplete="off" autocapitalize="characters"></label></div>${partBox()}
         <div class="row"><label>Qty<input name="qty" inputmode="decimal" value="1"></label><label>Price each ($)<input name="price" inputmode="decimal" placeholder="0.00"></label>
           <label>Ordered from<input name="supplier" list="suppliers" placeholder="Supplier"></label><label>Expected<input type="date" name="expected_on" min="${today()}"></label></div>
         ${openRepairs.length ? `<label>For a repair in the shop? (optional)<select name="wo_id"><option value="">No, just the part</option>${openRepairs.map(w => `<option value="${w.id}" ${w.id === woId ? 'selected' : ''}>Tag ${esc(w.tag_label)} · ${esc(w.unit_text)}</option>`).join('')}</select></label>` : ''}
@@ -121,7 +121,7 @@ async function pageOrder(id) {
         <div class="acts" style="justify-content:flex-start"><button data-act="ordtold" data-how="call">I called them</button><button data-act="ordtold" data-how="person">Told them in person</button><button data-act="ordcopy">Copy the message</button></div>
         <p class="hint">Text opens Messages, and Email opens Mail, with the message filled in. Check it and tap send. The app notes who told them and when.</p></div>` : ''}
       <form class="panel form" data-form="ordedit" style="margin-top:16px;max-width:none"><h3>The part</h3>
-        <div class="row"><label>What part?<input name="description" value="${esc(o.description)}" required></label><label>Part number<input name="part_no" value="${esc(o.part_no)}" autocapitalize="characters"></label></div>
+        <div class="row"><label>What part?<input name="description" value="${esc(o.description)}" required></label><label>Part number<input name="part_no" data-partfind="list" autocomplete="off" value="${esc(o.part_no)}" autocapitalize="characters"></label></div>${partBox()}
         <div class="row"><label>Qty<input name="qty" inputmode="decimal" value="${o.qty}"></label><label>Price each ($)<input name="price" inputmode="decimal" value="${o.price.toFixed(2)}"></label>
           <label>Ordered from<input name="supplier" value="${esc(o.supplier)}"></label><label>Expected<input type="date" name="expected_on" value="${esc(o.expected_on || '')}"></label></div>
         <label>Notes<textarea name="notes">${esc(o.notes)}</textarea></label>

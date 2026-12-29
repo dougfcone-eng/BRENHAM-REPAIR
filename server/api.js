@@ -9,6 +9,8 @@ const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch
 const log = (staffId, action, detail = '') =>
   db.q('INSERT INTO audit_log(staff_id, action, detail) VALUES ($1,$2,$3)', [staffId, action, String(detail).slice(0, 1000)]);
 
+const repairStock = require('./repair-stock');
+
 class Bad extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
 const str = (v, max = 2000) => (v == null ? '' : String(v).trim().slice(0, max));
 const dateOrNull = v => (v ? fl.isoDate(v) : null);
@@ -725,6 +727,7 @@ r.patch('/work-orders/:id', auth.requireRole('tech'), wrap(async (req, res) => {
     }
   }
   if (status !== cur.status) {
+    await db.tx(c => repairStock.settleWarranty(c, id, req.staff.id));
     await db.q("INSERT INTO wo_events(wo_id, staff_id, kind, text) VALUES ($1,$2,'status',$3)",
       [id, req.staff.id, STATUS_NAMES[status] + (status === 'picked_up' ? ` (tag ${curLabel} is free again)` : '')]);
   }
@@ -752,10 +755,20 @@ r.post('/work-orders/:id/lines', auth.requireRole('tech'), wrap(async (req, res)
   if (!(await db.one('SELECT id FROM work_orders WHERE id=$1', [id]))) throw new Bad('Repair not found.', 404);
   const kind = ['part', 'labor', 'service'].includes(b.kind) ? b.kind : 'part';
   const desc = str(b.description, 300);
-  if (!desc && !str(b.part_no)) throw new Bad('Type the part number or a description.');
+  const pn = str(b.part_no, 60);
+  if (!desc && !pn) throw new Bad('Type the part number or a description.');
+  // A part we stock: its description and list price fill in when they are left blank, and it comes out of stock later
+  let it = null;
+  if (kind === 'part') {
+    if (Number(b.item_id)) it = await db.one("SELECT * FROM items WHERE id=$1 AND active AND category IN ('part','accessory')", [Number(b.item_id)]);
+    if (!it && pn) it = await repairStock.findPart({ query: db.q }, pn);
+    if (!it && !desc) throw new Bad(`"${pn}" isn't in inventory. Type a description and price to add it anyway.`);
+  }
+  const blankPrice = b.price === undefined || b.price === null || String(b.price).trim() === '';
   const l = await db.one(
-    `INSERT INTO wo_lines(wo_id, kind, part_no, description, qty, price, warranty) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-    [id, kind, str(b.part_no, 60), desc, Number(b.qty) || 1, Number(b.price) || 0, !!b.warranty]);
+    `INSERT INTO wo_lines(wo_id, kind, part_no, description, qty, price, warranty, item_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+    [id, kind, it?.part_no || pn, desc || (it ? [it.brand, it.description].filter(Boolean).join(' ').slice(0, 300) : ''), Number(b.qty) || 1,
+      it && blankPrice ? it.list_price : Number(b.price) || 0, !!b.warranty, it?.id || null]);
   await db.q('UPDATE work_orders SET updated_at=now() WHERE id=$1', [id]);
   res.json(l);
 }));
@@ -775,6 +788,8 @@ r.patch('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {
     'UPDATE wo_lines SET warranty = COALESCE($2, warranty), qty = COALESCE($3, qty), price = COALESCE($4, price) WHERE id=$1 RETURNING *',
     [Number(req.params.id), b.warranty === undefined ? null : !!b.warranty, numOrNull(b.qty), numOrNull(b.price)]);
   if (!l) throw new Bad('Not found.', 404);
+  // A warranty part already out of stock: keep the stock right when its line changes
+  if (Number(l.stock_out)) await db.tx(c => repairStock.settleWarranty(c, l.wo_id, req.staff.id));
   res.json(l);
 }));
 
@@ -793,7 +808,12 @@ r.post('/lines/:id/billed', wrap(async (req, res) => {
 
 r.delete('/lines/:id', auth.requireRole('tech'), wrap(async (req, res) => {
   await timerLineGuard(req, Number(req.params.id), true);
-  await db.q('DELETE FROM wo_lines WHERE id=$1', [Number(req.params.id)]);
+  await db.tx(async c => {
+    const l = (await c.query('SELECT * FROM wo_lines WHERE id=$1 FOR UPDATE', [Number(req.params.id)])).rows[0];
+    if (!l) return;
+    await repairStock.takeOut(c, l, 0, 'Taken off the repair', req.staff.id);
+    await c.query('DELETE FROM wo_lines WHERE id=$1', [l.id]);
+  });
   res.json({ ok: true });
 }));
 

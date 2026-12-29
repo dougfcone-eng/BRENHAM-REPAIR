@@ -251,31 +251,40 @@ function saleSheet(s, open) {
     </tbody></table></div>
     ${open ? `<form class="newline noprint" data-form="sheetline" autocomplete="off">
       <b>New line</b>
-      <label>Part # or barcode<input name="part_no" id="nrpart" autocapitalize="characters" enterkeyhint="next" placeholder="Scan or type"></label>
+      <label>Part # or barcode<input name="part_no" id="nrpart" data-partfind="list" autocomplete="off" autocapitalize="characters" enterkeyhint="next" placeholder="Scan or type"></label>
       <label class="grow">Description (if it's not in inventory)<input name="description" id="nrdesc"></label>
       <label class="nsm">Qty<input name="qty" inputmode="decimal" value="1"></label>
       <label class="nsm">Price each<input name="price" inputmode="decimal" placeholder="List"></label>
       <button class="pri">Add</button>
+      <div style="flex-basis:100%">${partBox()}</div>
       <p class="hint" id="nrmsg" style="flex-basis:100%;margin:0">Scan or type a part number and press Enter: it comes in at list price (or the customer's saved price). Not in inventory? Type a description and price too.</p></form>` : ''}
     <p class="hint">Tap a cell to change it; Enter or tap away saves. ⚙ chooses the columns.</p>`;
 }
+// Put an inventory part on the sale: how many, and a price when one was typed
+async function addStockLine(saleId, itemId, qty, price) {
+  const out = await POST(`/sales/${saleId}/lines`, { item_id: itemId });
+  const l = out.lines.filter(x => x.item_id === itemId && !x.wo_id).pop();
+  if (!l || (qty === 1 && !price)) return out;
+  return PATCH('/sale-lines/' + l.id, { ...(qty !== 1 ? { qty: Number(l.qty) - 1 + qty } : {}), ...(price ? { price } : {}) });
+}
+const partAutoPrice = form => { const p = form.elements.price; return p.dataset.auto !== undefined && p.value === p.dataset.auto; };
 // Add a line from the New line row: a part # in inventory comes in from there; anything else needs a description and price
-async function sheetLineAdd(f) {
+async function sheetLineAdd(f, form) {
+  if (partAutoPrice(form)) f.price = ''; // the server fills in list price, or this customer's saved price
   const s = app.cache.sale;
   const msg = $('#nrmsg');
   const part = (f.part_no || '').trim(), qty = Number(f.qty) || 1;
   try {
     let it = null;
-    if (part) {
+    if (Number(f.item_id)) it = { id: Number(f.item_id) };
+    else if (part) {
       const hits = await GET('/items?q=' + encodeURIComponent(part));
       const P = part.toLowerCase();
       it = hits.find(i => (i.part_no || '').toLowerCase() === P || (i.barcode || '').toLowerCase() === P) || (hits.length === 1 && !f.description ? hits[0] : null);
     }
     let out;
     if (it) {
-      out = await POST(`/sales/${s.id}/lines`, { item_id: it.id });
-      const l = out.lines.filter(x => x.item_id === it.id).pop();
-      if (l && (qty !== 1 || f.price)) out = await PATCH('/sale-lines/' + l.id, { ...(qty !== 1 ? { qty: Number(l.qty) - 1 + qty } : {}), ...(f.price ? { price: f.price } : {}) });
+      out = await addStockLine(s.id, it.id, qty, f.price);
     } else {
       if (!f.description) { msg.innerHTML = `<b style="color:var(--cr)">${part ? `"${esc(part)}" isn't in inventory.` : 'Type a part number or description.'}</b> Type a description and price to add it anyway.`; $('#nrdesc').focus(); return; }
       if (!f.price) { msg.innerHTML = '<b style="color:var(--cr)">Type the price.</b>'; $('[data-form=sheetline] [name=price]').focus(); return; }
@@ -363,7 +372,8 @@ function renderSale(s, payWith) {
         ${open ? `<details style="margin-top:10px"><summary><b>Add something not in the list</b></summary>
           <form data-form="saleline" style="margin-top:8px">
             <div class="row"><label>Kind<select name="kind">${Object.entries(LINE_KIND).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select></label>
-              <label>Part number (optional)<input name="part_no" autocapitalize="characters"></label></div>
+              <label>Part number (optional)<input name="part_no" data-partfind="list" autocomplete="off" autocapitalize="characters"></label></div>
+            ${partBox()}
             <div class="row"><label>Description<input name="description" required></label><label>Qty<input name="qty" inputmode="decimal" value="1"></label><label>Price each ($)<input name="price" inputmode="decimal" required></label></div>
             <label class="chk"><input type="checkbox" name="taxable" checked> Taxable</label>
             <button>Add to sale</button></form></details>` : ''}
@@ -1110,8 +1120,8 @@ Object.assign(FORM, {
     if (!q) { out.innerHTML = ''; return; }
     try { const list = await GET('/sales?which=search&q=' + encodeURIComponent(q)); out.innerHTML = list.map(saleRow).join('') || `<p class="empty">No sale found for "${esc(q)}".</p>`; } catch (e) { oops(e); }
   },
-  sheetline: f => sheetLineAdd(f),
-  saleline: (f, form) => saveSale(() => POST(`/sales/${app.cache.sale.id}/lines`, { ...f, taxable: !!f.taxable })).then(s => { if (s) form.reset?.(); }),
+  sheetline: (f, form) => sheetLineAdd(f, form),
+  saleline: (f, form) => saveSale(() => Number(f.item_id) ? addStockLine(app.cache.sale.id, Number(f.item_id), Number(f.qty) || 1, partAutoPrice(form) ? '' : f.price) : POST(`/sales/${app.cache.sale.id}/lines`, { ...f, taxable: !!f.taxable })).then(s => { if (s) form.reset?.(); }),
   exempt: f => saveSale(() => PATCH('/sales/' + app.cache.sale.id, { tax_mode: 'exempt', exempt_note: f.exempt_note })),
   pay: async (f, form) => {
     const m = form.dataset.m;
@@ -1400,7 +1410,7 @@ async function pageUsed(id) {
             ${u.costs.map(x => `<tr><td><b>${USED_KIND[x.kind]}</b> · ${esc(x.description)}${x.part_no ? ` <span class="mono">${esc(x.part_no)}</span>` : ''}<br><small class="mut">${esc(x.staff_name || '')} · ${fmtDate(x.created_at)}</small></td><td class="n">${x.qty}</td><td class="n">${money(x.cost)}</td><td class="n">${money(x.qty * x.cost)}</td>
               <td>${!sold ? `<button class="sm" data-act="usedcostdel" data-id="${x.id}">Remove</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">Nothing put into it yet.</p>'}
           ${!sold ? `<form data-form="usedcost" style="margin-top:10px">
-            <div class="row"><label>Kind<select name="kind">${Object.entries(USED_KIND).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select></label><label>Part number<input name="part_no" autocapitalize="characters" placeholder="Fills our cost from inventory"></label></div>
+            <div class="row"><label>Kind<select name="kind">${Object.entries(USED_KIND).map(([k, t]) => `<option value="${k}">${t}</option>`).join('')}</select></label><label>Part number<input name="part_no" data-partfind="cost" autocomplete="off" autocapitalize="characters" placeholder="Fills our cost from inventory"></label></div>${partBox()}
             <div class="row"><label>What was done or put on<input name="description" placeholder="e.g. New blades, rear tires, seat"></label><label>Qty or hours<input name="qty" inputmode="decimal" value="1"></label><label>Our cost each ($)<input name="cost" inputmode="decimal" placeholder="Blank = inventory cost or labor rate"></label></div>
             <button>Add</button></form>` : ''}
         </div>
@@ -1621,7 +1631,7 @@ async function pagePo(id) {
         : '<p class="empty">No parts yet.</p>'}
       ${open ? '<div class="acts" style="justify-content:flex-start"><button class="pri" data-act="poreceive" style="min-height:56px;font-size:18px">Add received parts to stock</button></div><p class="hint">Change "Got today" to what actually came in. Parts that are still coming stay on the order.</p>' : ''}
       ${draft ? `<form data-form="poadd" style="margin-top:12px"><label>Add a part (part number or name)<input id="poq" data-act-input="pofind" autocomplete="off" placeholder="Search inventory, or type a part number and tap Add"></label>
-        <div id="pores" class="pick"></div><div class="row"><label>Part number<input name="part_no" autocapitalize="characters"></label><label>Description<input name="description"></label><label>Qty<input name="qty" inputmode="decimal" value="1"></label></div><button>Add to the order</button></form>` : ''}
+        <div id="pores" class="pick"></div><div class="row"><label>Part number<input name="part_no" data-partfind="cost" autocomplete="off" autocapitalize="characters"></label><label>Description<input name="description"></label><label>Qty<input name="qty" inputmode="decimal" value="1"></label></div>${partBox()}<button>Add to the order</button></form>` : ''}
     </div>
     <div class="panel" style="margin-top:14px"><label>Note on this order<textarea id="ponote" rows="2" placeholder="Order or confirmation number, who you talked to…">${esc(p.note)}</textarea></label><button data-act="ponotesave" style="margin-top:6px">Save note</button></div>`);
 }
